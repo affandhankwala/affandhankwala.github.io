@@ -3,6 +3,11 @@
    Builds on ../styles.css: reuses its theme variables and nav.
    ============================================================ */
 
+/* Components below set display:flex/grid, which would override the hidden attribute. */
+[hidden] {
+  display: none !important;
+}
+
 /* ---- Page frame: nav + full-height app ---------------------------------- */
 body.planner {
   height: 100vh;

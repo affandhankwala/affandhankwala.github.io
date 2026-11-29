@@ -482,6 +482,20 @@ body.planner {
   font-size: 0.78rem;
   color: var(--text-muted);
 }
+.stop__time label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.stop__time .own-day {
+  margin-left: auto;
+  gap: 5px;
+  cursor: pointer;
+}
+.own-day input {
+  margin: 0;
+  accent-color: var(--accent);
+}
 .stop__time select {
   height: 28px;
   padding: 0 6px;
@@ -797,6 +811,14 @@ button:focus-visible,
 .bar-visit {
   background: var(--visit);
 }
+/* Flexible time (a stay, or the open-ended part of a long visit): it can give way. */
+.bar-flex {
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--visit) 45%, transparent) 0 4px,
+    color-mix(in srgb, var(--visit) 22%, transparent) 4px 8px
+  );
+}
 .bar-limit {
   position: absolute;
   top: 0;
@@ -814,7 +836,7 @@ button:focus-visible,
 }
 .row {
   display: grid;
-  grid-template-columns: 62px 1fr;
+  grid-template-columns: 70px 1fr;
   gap: 8px;
   align-items: baseline;
 }
@@ -836,14 +858,14 @@ button:focus-visible,
 }
 .row--visit b {
   font-weight: 600;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 .row--visit em {
   margin-left: auto;
   font-style: normal;
   font-size: 0.76rem;
   color: var(--text-muted);
-  white-space: nowrap;
+  text-align: right;
 }
 .pin--sm {
   width: 18px;
@@ -851,6 +873,195 @@ button:focus-visible,
   font-size: 0.65rem;
   box-shadow: none;
 }
+/* Editable leave time on the first row of each day. */
+.time-input {
+  width: 70px;
+  padding: 1px 2px;
+  margin: -2px 0;
+  border: 1px dashed transparent;
+  border-radius: 5px;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.time-input::-webkit-calendar-picker-indicator {
+  display: none;
+}
+.day:hover .time-input,
+.time-input:hover {
+  border-color: var(--border);
+}
+.time-input:focus {
+  outline: none;
+  border-style: solid;
+  border-color: var(--accent);
+  color: var(--text);
+  cursor: text;
+}
+.time-input.is-custom {
+  color: var(--accent);
+  font-weight: 600;
+}
+.row--depart > span:last-child {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.row__reset {
+  font-size: 0.72rem;
+}
+
+/* ---- Free days: draggable, with "Plan it" ideas ---- */
+.day__head--free b {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.grip {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 22px;
+  margin: -3px -4px -3px -6px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-muted);
+  cursor: grab;
+  touch-action: none;
+}
+.grip svg {
+  width: 14px;
+  height: 14px;
+}
+.grip:hover,
+.grip:focus-visible {
+  color: var(--text);
+  background: var(--bg-subtle);
+}
+.grip:focus-visible {
+  outline: 2px solid var(--accent);
+}
+body.is-dragging,
+body.is-dragging * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+.day.is-dragging {
+  opacity: 0.4;
+}
+.day-drop {
+  height: 0;
+  margin: -6px 0;
+  border-top: 3px solid var(--accent);
+  border-radius: 2px;
+}
+.drag-ghost {
+  position: fixed;
+  z-index: 3000;
+  padding: 5px 10px;
+  border: 1px dashed var(--accent);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 600;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+}
+.free__line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+}
+.free__where {
+  color: var(--text-muted);
+}
+.free__actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.plan-it {
+  margin-right: 6px;
+  font-weight: 600;
+}
+.day--free.is-open {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.ideas {
+  display: grid;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.ideas__msg {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+.ideas__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.ideas__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 6px;
+  margin: 0 -6px;
+  border-radius: 6px;
+}
+.ideas__item:hover {
+  background: var(--bg-subtle);
+}
+.ideas__img {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: var(--bg-subtle);
+}
+.ideas__text {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+}
+.ideas__text a {
+  color: var(--text);
+  font-size: 0.84rem;
+  font-weight: 600;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.ideas__text a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.ideas__text span {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+.ideas__note {
+  margin: 0;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
 .day__warn {
   margin: 0;
   font-size: 0.8rem;

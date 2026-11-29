@@ -108,7 +108,10 @@
   /* -------------------------------------------------------- scheduling */
   /* points: [{name, lat, lon}] - start, each stop, and (round trip) start again.
      legs:   [{dur (seconds, buffered), dist (meters)}] - points.length - 1 of them.
-     stops:  [{name, minutes, nights}] in visiting order. nights > 0 = stay over, minutes ignored.
+     stops:  [{name, minutes, nights, day}] in visiting order. nights > 0 = stay over, minutes ignored.
+             day = a group id: stops sharing one get a day to themselves (e.g. planned on a free day).
+     leaveAt: optional {dayIndex: hour of day} - start that driving day at this time instead.
+     freeAt:  optional [n, ...] - a free day sits after n driving days, pushing later days back a date.
      Returns { days: [...], legDay: [dayIndex per leg], daysUsed }. */
   function schedule(o) {
     var days = [];
@@ -117,29 +120,50 @@
     var day = null;
     var guard = 0;
 
+    var leaveAt = o.leaveAt || {};
+    var freeAt = o.freeAt || [];
     function openDay(departName) {
       var i = days.length;
-      var date = addDays(o.startDate, i);
+      // Calendar position: free days placed before this driving day push it later.
+      var num = i;
+      freeAt.forEach(function (n) {
+        if (n <= i) num++;
+      });
+      var date = addDays(o.startDate, num);
       var w = dayWindow(o.mode, date, loc.lat, loc.lon);
+      var start = w.start;
+      if (leaveAt[i] != null) {
+        start = atLocalHour(date, leaveAt[i]);
+        // Keep at least an hour of day so a very late start can't make an empty day.
+        if (start.getTime() > w.end.getTime() - HOUR) start = new Date(w.end.getTime() - HOUR);
+      }
       day = {
         index: i,
+        dayNum: num,
         date: date,
-        start: w.start,
+        start: start,
         end: w.end,
+        dawn: w.start,
+        custom: leaveAt[i] != null,
         light: w.light,
-        cursor: w.start.getTime(),
-        items: [{ kind: "depart", at: w.start, name: departName || loc.name, enRoute: !!departName }],
+        cursor: start.getTime(),
+        items: [{ kind: "depart", at: start, name: departName || loc.name, enRoute: !!departName }],
         driveMs: 0,
         visitMs: 0,
-        stayMs: 0, // time at a planned overnight stop: flexible, so it doesn't make a day "full"
+        // Time that stretches to fill the day: an overnight stay, or the first part of a long visit.
+        // It can give way, so it doesn't make a day "full".
+        flexMs: 0,
         over: 0,
         overnight: null,
+        night: null,
         finish: null,
       };
       days.push(day);
     }
-    function closeDay(label, departName) {
+    // where: {name, lat, lon} for a place, or {name, leg, frac} for a night part-way along a leg.
+    function closeDay(label, departName, where) {
       day.overnight = label;
+      day.night = where || null;
       openDay(departName);
     }
     function left() {
@@ -163,7 +187,7 @@
       day.items.push(it);
       day.cursor += ms;
       day.visitMs += ms;
-      if (it.stay) day.stayMs += ms;
+      if (it.stay || it.split === "start" || it.split === "middle") day.flexMs += ms;
       if (day.cursor > day.end.getTime()) day.over = Math.max(day.over, day.cursor - day.end.getTime());
     }
 
@@ -181,8 +205,13 @@
       // Long visits can start this afternoon and carry on tomorrow; an overnight stay only needs the drive.
       var needToday = visitMs >= SPLIT_VISIT ? Math.min(visitMs, MIN_PART) : visitMs;
 
+      // Entering or leaving an "own day" group starts a fresh day (the drive home can still follow).
+      var group = stop ? stop.day || null : null;
+      var prevGroup = k > 0 ? o.stops[k - 1].day || null : null;
+      if (!isHome && busy() && group !== prevGroup) closeDay("near " + loc.name, null, loc);
+
       // Not enough day left for the drive plus that much visit: sleep here, go in the morning.
-      if (busy() && driveMs + needToday > left()) closeDay("near " + loc.name);
+      if (busy() && driveMs + needToday > left()) closeDay("near " + loc.name, null, loc);
       legDay[k] = day.index;
 
       // A drive longer than what's left of the day gets split across days.
@@ -190,14 +219,14 @@
       while (remaining > left() && guard++ < 200) {
         var midDrive = remaining < driveMs;
         if (left() < 45 * MIN) {
-          if (midDrive) closeDay("en route to " + dest.name, "on to " + dest.name);
-          else closeDay(busy() ? "near " + loc.name : null);
+          if (midDrive) closeDay("en route to " + dest.name, "on to " + dest.name, { name: dest.name, leg: k, frac: 1 - remaining / driveMs });
+          else closeDay(busy() ? "near " + loc.name : null, null, loc);
           continue;
         }
         var part = left();
         addDrive(part, (leg.dist * part) / driveMs, dest, true);
         remaining -= part;
-        closeDay("en route to " + dest.name, "on to " + dest.name);
+        closeDay("en route to " + dest.name, "on to " + dest.name, { name: dest.name, leg: k, frac: 1 - remaining / driveMs });
       }
       addDrive(remaining, (leg.dist * remaining) / driveMs, dest, remaining < driveMs);
       loc = dest;
@@ -214,7 +243,7 @@
         addVisit(Math.max(0, left()), dest, k, { nights: nights, stay: "arrive" });
         if (lastStop) continue; // a one-way trip simply ends here
         for (var n = 1; n <= nights; n++) {
-          closeDay("in " + dest.name);
+          closeDay("in " + dest.name, null, dest);
           if (n < nights) addVisit(windowMs(), dest, k, { stay: "full" });
         }
         continue;
@@ -225,17 +254,17 @@
           // Long visit: use the rest of today, finish tomorrow morning.
           var rest = visitMs - left();
           addVisit(left(), dest, k, { split: "start" });
-          closeDay("near " + dest.name);
+          closeDay("near " + dest.name, null, dest);
           while (rest > left() && guard++ < 200) {
             rest -= left();
             addVisit(left(), dest, k, { split: "middle" });
-            closeDay("near " + dest.name);
+            closeDay("near " + dest.name, null, dest);
           }
           addVisit(rest, dest, k, { split: "end" });
           continue;
         }
         // Arrived too late to do a short visit justice: stay nearby, visit first thing tomorrow.
-        if (visitMs <= windowMs()) closeDay("near " + dest.name);
+        if (visitMs <= windowMs()) closeDay("near " + dest.name, null, dest);
       }
       addVisit(visitMs, dest, k);
     }
@@ -244,7 +273,7 @@
     days.forEach(function (d) {
       d.used = d.cursor - d.start.getTime();
       d.window = d.end.getTime() - d.start.getTime();
-      d.busy = d.used - d.stayMs;
+      d.busy = d.used - d.flexMs;
       d.util = d.window > 0 ? d.busy / d.window : 1;
       d.over = Math.max(d.over, d.cursor - d.end.getTime(), 0);
       d.finishAt = new Date(d.cursor);
@@ -360,6 +389,7 @@
         roundTrip: o.roundTrip,
         startDate: o.startDate,
         mode: o.mode,
+        leaveAt: o.leaveAt,
       });
       var over = plan.days.reduce(function (a, d) {
         return a + d.over;

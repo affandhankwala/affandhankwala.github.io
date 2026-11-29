@@ -232,9 +232,54 @@
       pts.push([s.lat, s.lon]);
     });
     if (state.start && state.roundTrip && state.stops.length) pts.push([state.start.lat, state.start.lon]);
+
+    // Step 2 with a fresh result: the real road route, one color per day.
+    if (state.view === "check" && check.result && check.result.key === tripKey()) {
+      drawRoute(check.result);
+      return;
+    }
     if (pts.length > 1) {
       L.polyline(pts, { color: accentColor(), weight: 3, opacity: 0.85, dashArray: "6 8" }).addTo(lineLayer);
     }
+  }
+
+  // Readable on both the light map, the darkened map and satellite imagery.
+  var DAY_COLORS = ["#4c7cff", "#f08c4e", "#2fb380", "#c85bd6", "#e5b532", "#e05a6b", "#3cb7c9"];
+  function dayColor(i) {
+    return DAY_COLORS[i % DAY_COLORS.length];
+  }
+  var dayLines = [];
+  var highlightDay = null;
+  function styleDayLines() {
+    dayLines.forEach(function (line, i) {
+      if (!line) return;
+      var dim = highlightDay != null && i !== highlightDay;
+      line.setStyle({ opacity: dim ? 0.25 : 0.95, weight: highlightDay === i ? 7 : 5 });
+    });
+    if (highlightDay != null && dayLines[highlightDay]) dayLines[highlightDay].bringToFront();
+  }
+  function drawRoute(res) {
+    dayLines = [];
+    var byDay = {};
+    res.legGeoms.forEach(function (coords, k) {
+      var d = res.plan.legDay[k];
+      if (d == null) return;
+      (byDay[d] = byDay[d] || []).push(
+        coords.map(function (c) {
+          return [c[1], c[0]];
+        })
+      );
+    });
+    Object.keys(byDay).forEach(function (d) {
+      var segs = byDay[d];
+      L.polyline(segs, { color: "#0b0d12", weight: 8, opacity: 0.35, interactive: false }).addTo(lineLayer);
+      var line = L.polyline(segs, { color: dayColor(+d), weight: 5, opacity: 0.95 })
+        .bindTooltip("Day " + (+d + 1))
+        .addTo(lineLayer);
+      dayLines[+d] = line;
+    });
+    if (highlightDay != null && !dayLines[highlightDay]) highlightDay = null;
+    styleDayLines();
   }
 
   function fitAll() {
@@ -451,13 +496,16 @@
   }
 
   /* -------------------------------------------------------- trip length */
+  // Stored as startDate + days; the return date is derived so the two can't disagree.
+  var MAX_DAYS = 30;
   var dateInput = $("start-date");
+  var endInput = $("end-date");
   var daysInput = $("days");
 
   function clampDays(n) {
     n = parseInt(n, 10);
     if (isNaN(n)) n = 1;
-    return Math.min(30, Math.max(1, n));
+    return Math.min(MAX_DAYS, Math.max(1, n));
   }
   function renderLength() {
     dateInput.value = state.startDate || "";
@@ -465,19 +513,42 @@
     var d = parseISO(state.startDate);
     var out = $("date-summary");
     if (!d) {
+      endInput.value = "";
+      endInput.removeAttribute("min");
       out.textContent = "Pick a date. Daylight, opening hours and road closures all depend on it.";
       return;
     }
-    var end = new Date(d);
-    end.setDate(end.getDate() + state.days - 1);
+    var end = TripCore.addDays(d, state.days - 1);
+    endInput.value = isoDate(end);
+    endInput.min = state.startDate;
+    endInput.max = isoDate(TripCore.addDays(d, MAX_DAYS - 1));
     var nights = state.days - 1;
     out.textContent =
       state.days === 1
-        ? fmtDate(d) + " · day trip"
-        : fmtDate(d) + " → " + fmtDate(end) + " · " + nights + (nights === 1 ? " night" : " nights");
+        ? "Day trip · " + fmtDate(d)
+        : state.days + " days, " + nights + (nights === 1 ? " night" : " nights") + " · " + fmtDate(d) + " → " + fmtDate(end);
   }
   dateInput.addEventListener("change", function () {
     state.startDate = dateInput.value;
+    commit();
+  });
+  endInput.addEventListener("change", function () {
+    var s = parseISO(state.startDate);
+    var e = parseISO(endInput.value);
+    if (!e) return renderLength();
+    if (!s) {
+      // Only a return date so far: count back from it.
+      state.startDate = isoDate(TripCore.addDays(e, -(state.days - 1)));
+    } else {
+      var n = Math.round((e - s) / 86400000) + 1;
+      if (n < 1) {
+        toast("The return date can't be before you leave");
+        n = 1;
+      } else if (n > MAX_DAYS) {
+        toast("Trips can be up to " + MAX_DAYS + " days");
+      }
+      state.days = clampDays(n);
+    }
     commit();
   });
   daysInput.addEventListener("change", function () {
@@ -772,6 +843,10 @@
   }
 
   map.on("click", function (e) {
+    if (state.view === "check") {
+      toast("Go back to Edit stops to add places");
+      return;
+    }
     openNearHere(e.latlng);
   });
   map.on("popupclose", function () {
@@ -799,38 +874,488 @@
     if (n) s.appendChild(el("span", null, [el("b", { text: fmtMinutes(total) }), " at stops"]));
     if (km > 0) s.appendChild(el("span", { title: "Straight-line distance. The real drive is longer; the route check works it out." }, [el("b", { text: "~" + Math.round(km / KM_PER_MI) + " mi" }), " straight-line"]));
 
-    var why = !state.startDate ? "Pick a start date to continue." : !state.start ? "Set a starting point to continue." : !n ? "Add at least one stop to continue." : "";
+    var why = blocker();
     $("continue").disabled = !!why;
     $("continue-why").textContent = why;
   }
 
+  function blocker() {
+    return !state.startDate
+      ? "Pick a start date to continue."
+      : !state.start
+      ? "Set a starting point to continue."
+      : !state.stops.length
+      ? "Add at least one stop to continue."
+      : "";
+  }
+
   $("continue").addEventListener("click", function () {
-    var d = parseISO(state.startDate);
-    var end = new Date(d);
-    end.setDate(end.getDate() + state.days - 1);
-    var facts = $("review-facts");
-    facts.innerHTML = "";
-    [
-      ["Dates", fmtDate(d) + (state.days > 1 ? " → " + fmtDate(end) : "")],
-      ["Length", state.days + (state.days === 1 ? " day" : " days")],
-      ["Start", state.start.name + (state.start.sub ? " (" + state.start.sub + ")" : "")],
-      ["Ends", state.roundTrip ? "Back at the start" : "At the last stop"],
-    ].forEach(function (f) {
-      facts.appendChild(el("dt", { text: f[0] }));
-      facts.appendChild(el("dd", { text: f[1] }));
+    if (blocker()) return;
+    setView("check");
+  });
+
+  /* ------------------------------------------------------- step 2: check */
+  // Public OSRM servers (OpenStreetMap data, no key, CORS enabled). Second one is a fallback.
+  var ROUTERS = ["https://routing.openstreetmap.de/routed-car", "https://router.project-osrm.org"];
+  var check = { result: null, loading: false, error: null, req: 0, cache: {} };
+
+  function routePoints() {
+    var pts = [{ name: state.start.name, lat: state.start.lat, lon: state.start.lon }];
+    state.stops.forEach(function (s) {
+      pts.push({ name: s.name, lat: s.lat, lon: s.lon });
     });
-    var ol = $("review-stops");
-    ol.innerHTML = "";
-    state.stops.forEach(function (s, i) {
-      ol.appendChild(
-        el("li", null, [el("span", { class: "pin", text: String(i + 1) }), el("span", { text: s.name }), el("span", { text: fmtMinutes(s.minutes) })])
+    if (state.roundTrip) pts.push(pts[0]);
+    return pts;
+  }
+  function coordStr(pts) {
+    return pts
+      .map(function (p) {
+        return p.lon.toFixed(5) + "," + p.lat.toFixed(5);
+      })
+      .join(";");
+  }
+  // Anything that changes the drive itself; dates and the day window only change the schedule.
+  function tripKey() {
+    if (!state.start || !state.stops.length) return "";
+    return coordStr(routePoints());
+  }
+
+  function osrm(path, i) {
+    i = i || 0;
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () {
+      ctrl.abort();
+    }, 15000);
+    return fetch(ROUTERS[i] + path, { signal: ctrl.signal })
+      .then(function (r) {
+        clearTimeout(timer);
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      })
+      .then(function (d) {
+        if (d.code !== "Ok") {
+          var e = new Error(d.message || d.code);
+          e.noRoute = d.code === "NoRoute" || d.code === "NoSegment";
+          throw e;
+        }
+        return d;
+      })
+      .catch(function (err) {
+        if (!err.noRoute && i + 1 < ROUTERS.length) return osrm(path, i + 1);
+        throw err;
+      });
+  }
+
+  function fetchRoute(key) {
+    if (check.cache[key]) return Promise.resolve(check.cache[key]);
+    var pts = routePoints();
+    var uniq = [pts[0]].concat(pts.slice(1, 1 + state.stops.length)); // start + stops
+    var route = osrm("/route/v1/driving/" + coordStr(pts) + "?overview=full&geometries=geojson");
+    var table =
+      state.stops.length > 1
+        ? osrm("/table/v1/driving/" + coordStr(uniq) + "?annotations=duration,distance")
+        : Promise.resolve(null);
+    return Promise.all([route, table]).then(function (r) {
+      var rt = r[0].routes[0];
+      var data = {
+        key: key,
+        legs: rt.legs.map(function (l) {
+          var f = TripCore.roadFactor(l.distance, l.duration);
+          return { dur: l.duration * f, raw: l.duration, dist: l.distance, factor: f };
+        }),
+        legGeoms: TripCore.splitGeometry(
+          rt.geometry.coordinates,
+          r[0].waypoints.map(function (w) {
+            return w.location;
+          })
+        ),
+        matrix: r[1]
+          ? r[1].durations.map(function (row, i) {
+              return row.map(function (dur, j) {
+                var dist = r[1].distances ? r[1].distances[i][j] : 0;
+                return dur == null ? Infinity : dur * TripCore.roadFactor(dist, dur);
+              });
+            })
+          : null,
+        distances: r[1] ? r[1].distances : null,
+      };
+      check.cache[key] = data;
+      return data;
+    });
+  }
+
+  function runCheck() {
+    var key = tripKey();
+    if (!key) return setView("stops");
+    if (check.result && check.result.key === key) {
+      plan(check.result);
+      return;
+    }
+    var req = ++check.req;
+    check.loading = true;
+    check.error = null;
+    renderCheck();
+    fetchRoute(key)
+      .then(function (data) {
+        if (req !== check.req) return;
+        check.loading = false;
+        check.result = data;
+        plan(data);
+        fitRoute();
+      })
+      .catch(function (err) {
+        if (req !== check.req) return;
+        check.loading = false;
+        check.error = err && err.noRoute
+          ? "There's no drivable route between some of these stops. One may be on an island or off the road network."
+          : "Couldn't reach the routing service. Check your connection and try again.";
+        renderCheck();
+      });
+  }
+
+  // Schedule the fetched route into days. Cheap, so it reruns on every setting change.
+  function plan(data) {
+    var startDate = parseISO(state.startDate);
+    data.plan = TripCore.schedule({
+      points: routePoints(),
+      legs: data.legs,
+      stops: state.stops,
+      roundTrip: state.roundTrip,
+      startDate: startDate,
+      mode: state.windowMode || "daylight",
+    });
+    var minutes = state.stops.map(function (s) {
+      return s.minutes;
+    });
+    data.better = null;
+    data.drops = [];
+    if (data.matrix) {
+      var current = state.stops.map(function (_, i) {
+        return i + 1;
+      });
+      data.better = TripCore.suggestOrder({
+        matrix: data.matrix,
+        distances: data.distances,
+        start: { name: state.start.name, lat: state.start.lat, lon: state.start.lon },
+        stops: state.stops,
+        roundTrip: state.roundTrip,
+        startDate: startDate,
+        mode: state.windowMode || "daylight",
+      });
+      data.drops = TripCore.dropSavings(data.matrix, current, minutes, state.roundTrip);
+    }
+    renderCheck();
+    drawMap();
+  }
+
+  function fitRoute() {
+    var b = null;
+    lineLayer.eachLayer(function (l) {
+      if (l.getBounds) b = b ? b.extend(l.getBounds()) : L.latLngBounds(l.getBounds().getSouthWest(), l.getBounds().getNorthEast());
+    });
+    if (b && b.isValid()) map.fitBounds(b, { padding: [40, 40] });
+  }
+
+  function fmtTime(d) {
+    return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s?([AP])M$/i, function (_, x) {
+      return x.toLowerCase() + "m";
+    });
+  }
+  function fmtDur(ms) {
+    var m = Math.round(ms / 60000);
+    if (m < 60) return m + " min";
+    var h = Math.floor(m / 60);
+    var r = m % 60;
+    return h + " hr" + (r ? " " + r + " min" : "");
+  }
+  function fmtMi(meters) {
+    var mi = meters / 1609.344;
+    return (mi < 10 ? mi.toFixed(1) : Math.round(mi)) + " mi";
+  }
+  function plural(n, word) {
+    return n + " " + word + (n === 1 ? "" : "s");
+  }
+
+  function renderCheck() {
+    var status = $("check-status");
+    var body = $("check-body");
+    status.innerHTML = "";
+    if (check.loading) {
+      body.hidden = true;
+      status.appendChild(el("div", { class: "loading" }, [el("span", { class: "spinner", "aria-hidden": "true" }), "Working out drive times…"]));
+      return;
+    }
+    if (check.error) {
+      body.hidden = true;
+      var retry = el("button", { type: "button", class: "btn-secondary", text: "Try again" });
+      retry.addEventListener("click", runCheck);
+      status.appendChild(el("div", { class: "check-error" }, [el("p", { text: check.error }), retry]));
+      return;
+    }
+    var data = check.result;
+    if (!data || !data.plan) return;
+    body.hidden = false;
+    var p = data.plan;
+    var used = p.daysUsed;
+    var have = state.days;
+    var spare = have - used;
+    var mode = state.windowMode || "daylight";
+    var windowWord = mode === "daylight" ? "daylight" : "your day window";
+    var busiest = p.days.reduce(function (a, d) {
+      return d.util > a.util ? d : a;
+    }, p.days[0]);
+    var overDays = p.days.filter(function (d) {
+      return d.over > 5 * 60000;
+    });
+
+    // Verdict
+    var tone, title, sub;
+    if (used > have) {
+      tone = "bad";
+      title = "Needs about " + plural(used, "day") + ". You have " + have + ".";
+      sub = "That's " + plural(used - have, "day") + " more than your dates allow. See the options below.";
+    } else if (overDays.length) {
+      tone = "warn";
+      title = "Fits in " + used + " of " + plural(have, "day") + ", with a long day";
+      sub = "Day " + (overDays[0].index + 1) + " runs " + fmtDur(overDays[0].over) + " past the end of " + windowWord + ".";
+    } else if (spare === 0 && busiest.util > 0.9) {
+      tone = "warn";
+      title = "Fits, but every day is full";
+      sub = "Day " + (busiest.index + 1) + " uses " + Math.round(busiest.util * 100) + "% of its " + windowWord + ". One delay and you're out of time.";
+    } else {
+      tone = "good";
+      title = spare > 0 ? "Fits in " + used + " of " + plural(have, "day") : "Fits in all " + plural(have, "day");
+      sub =
+        (spare > 0 ? plural(spare, "spare day") + ". " : "") +
+        "Busiest is Day " + (busiest.index + 1) + ": " + fmtDur(busiest.used) + " of " + fmtDur(busiest.window) + " " + windowWord + ".";
+    }
+    var v = $("verdict");
+    v.className = "verdict verdict--" + tone;
+    v.innerHTML = "";
+    v.appendChild(el("b", { text: title }));
+    v.appendChild(el("span", { text: sub }));
+
+    // Totals
+    var driveMs = 0;
+    var dist = 0;
+    data.legs.forEach(function (l) {
+      driveMs += l.dur * 1000;
+      dist += l.dist;
+    });
+    var visitMs = state.stops.reduce(function (a, s) {
+      return a + s.minutes * 60000;
+    }, 0);
+    var t = $("totals");
+    t.innerHTML = "";
+    [["Driving", fmtDur(driveMs)], ["Distance", fmtMi(dist)], ["At stops", fmtDur(visitMs)]].forEach(function (x) {
+      t.appendChild(el("div", null, [el("dt", { text: x[0] }), el("dd", { text: x[1] })]));
+    });
+
+    // Suggestions
+    var list = $("suggest-list");
+    list.innerHTML = "";
+    if (data.better) {
+      var names = data.better.order
+        .map(function (i) {
+          return state.stops[i - 1].name;
+        })
+        .join(" → ");
+      var useBtn = el("button", { type: "button", class: "add-btn", text: "Use this order" });
+      useBtn.addEventListener("click", function () {
+        var order = data.better.order;
+        state.stops = order.map(function (i) {
+          return state.stops[i - 1];
+        });
+        commit();
+        runCheck();
+        toast("Stops reordered");
+      });
+      var gain =
+        data.better.days < data.better.curDays
+          ? "fits in " + plural(data.better.days, "day") + " instead of " + data.better.curDays
+          : data.better.saved > 60
+          ? "saves " + fmtDur(data.better.saved * 1000) + " of driving"
+          : "shorter days";
+      list.appendChild(
+        el("li", null, [el("div", null, [el("b", { text: "Visit in a better order: " + gain }), el("span", { text: names })]), useBtn])
       );
+    }
+    if (used > have) {
+      var addBtn = el("button", { type: "button", class: "add-btn", text: "Add " + plural(used - have, "day") });
+      addBtn.addEventListener("click", function () {
+        state.days = Math.min(MAX_DAYS, used);
+        commit();
+        runCheck();
+      });
+      list.appendChild(
+        el("li", null, [
+          el("div", null, [el("b", { text: "Stay longer" }), el("span", { text: "Return on " + fmtDate(TripCore.addDays(parseISO(state.startDate), used - 1)) })]),
+          addBtn,
+        ])
+      );
+      data.drops.slice(0, 3).forEach(function (d) {
+        var s = state.stops[d.stop];
+        var btn = el("button", { type: "button", class: "add-btn", text: "Remove" });
+        btn.addEventListener("click", function () {
+          removeStop(s.id);
+          runCheck();
+          toast("Removed " + s.name);
+        });
+        list.appendChild(
+          el("li", null, [el("div", null, [el("b", { text: "Skip " + s.name }), el("span", { text: "Saves about " + fmtDur(d.seconds * 1000) + " of driving and visiting" })]), btn])
+        );
+      });
+    }
+    $("suggest").hidden = !list.children.length;
+
+    // Day cards
+    var ol = $("days-list");
+    ol.innerHTML = "";
+    p.days.forEach(function (d) {
+      ol.appendChild(dayCard(d, d.index >= have));
     });
-    state.readyAt = new Date().toISOString();
+    for (var extra = used; extra < have; extra++) {
+      var date = TripCore.addDays(parseISO(state.startDate), extra);
+      ol.appendChild(
+        el("li", { class: "day day--free" }, [
+          el("div", { class: "day__head" }, [el("i", { class: "day__swatch", "aria-hidden": "true" }), el("b", { text: "Day " + (extra + 1) + " · " + fmtDate(date) }), el("span", { text: "Free day" })]),
+        ])
+      );
+    }
+    var factors = data.legs.some(function (l) {
+      return l.factor >= 1.2;
+    });
+    $("check-foot").textContent =
+      "Drive times come from OpenStreetMap and include a buffer of 3–20%" +
+      (factors ? ", more on slow winding roads" : "") +
+      ". Times are shown in your device's time zone.";
+  }
+
+  function dayCard(d, beyond) {
+    var head = el("div", { class: "day__head" }, [
+      el("i", { class: "day__swatch", style: "background:" + dayColor(d.index), "aria-hidden": "true" }),
+      el("b", { text: "Day " + (d.index + 1) + " · " + fmtDate(d.date) }),
+      el("span", { text: (d.light && (state.windowMode || "daylight") === "daylight" ? "Light " : "") + fmtTime(d.start) + " – " + fmtTime(d.end) }),
+    ]);
+
+    // Bar: driving, visiting, then free or overflow, against the day window.
+    var scale = Math.max(d.window, d.used);
+    var bar = el("div", { class: "day__bar", role: "img", "aria-label": fmtDur(d.driveMs) + " driving, " + fmtDur(d.visitMs) + " at stops, out of " + fmtDur(d.window) });
+    bar.appendChild(el("span", { class: "bar-drive", style: "width:" + ((d.driveMs / scale) * 100).toFixed(1) + "%" }));
+    bar.appendChild(el("span", { class: "bar-visit", style: "width:" + ((d.visitMs / scale) * 100).toFixed(1) + "%" }));
+    if (d.used > d.window) {
+      bar.appendChild(el("i", { class: "bar-limit", style: "left:" + ((d.window / scale) * 100).toFixed(1) + "%" }));
+    }
+
+    var rows = el("ol", { class: "day__rows" });
+    d.items.forEach(function (it) {
+      var time = el("span", { class: "t", text: fmtTime(it.at) });
+      if (it.kind === "depart") {
+        rows.appendChild(el("li", { class: "row row--depart" }, [time, el("span", { text: it.enRoute ? "Drive " + it.name : "Leave " + it.name })]));
+      } else if (it.kind === "drive") {
+        rows.appendChild(
+          el("li", { class: "row row--drive" }, [el("span", { class: "t" }), el("span", { text: "Drive " + fmtDur(it.dur) + " · " + fmtMi(it.dist) + (it.partial ? " (part of the drive)" : "") })])
+        );
+      } else if (it.kind === "visit") {
+        rows.appendChild(
+          el("li", { class: "row row--visit" }, [time, el("span", null, [el("span", { class: "pin pin--sm", text: String(it.stop + 1) }), el("b", { text: it.name }), el("em", { text: fmtDur(it.dur) })])])
+        );
+      } else if (it.kind === "home") {
+        rows.appendChild(el("li", { class: "row row--depart" }, [time, el("span", { text: "Back at " + it.name })]));
+      }
+    });
+
+    var foot = d.overnight ? "Overnight " + d.overnight : d.finish === "home" ? "Home by " + fmtTime(d.finishAt) : d.finish === "end" ? "Trip ends at " + fmtTime(d.finishAt) : "";
+    var kids = [head, bar, rows];
+    if (d.over > 5 * 60000) kids.push(el("p", { class: "day__warn", text: "Runs " + fmtDur(d.over) + " past " + fmtTime(d.end) + "." }));
+    if (beyond) kids.push(el("p", { class: "day__warn", text: "Past your return date." }));
+    if (foot) kids.push(el("p", { class: "day__foot", text: foot }));
+
+    var focused = highlightDay === d.index;
+    var li = el(
+      "li",
+      { class: "day" + (beyond ? " day--beyond" : "") + (focused ? " is-focused" : ""), tabindex: "0", title: "Show this day on the map", "aria-pressed": focused ? "true" : "false" },
+      kids
+    );
+    function focusDay() {
+      var line = dayLines[d.index];
+      if (!line) return;
+      // Round trips reuse roads, so later days can hide earlier ones. Bring this day forward.
+      var on = highlightDay !== d.index;
+      highlightDay = on ? d.index : null;
+      document.querySelectorAll(".day").forEach(function (x) {
+        x.classList.remove("is-focused");
+        x.setAttribute("aria-pressed", "false");
+      });
+      if (on) {
+        li.classList.add("is-focused");
+        li.setAttribute("aria-pressed", "true");
+      }
+      styleDayLines();
+      if (on) map.fitBounds(line.getBounds(), { padding: [50, 50], maxZoom: 12 });
+    }
+    li.addEventListener("click", focusDay);
+    li.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        focusDay();
+      }
+    });
+    return li;
+  }
+
+  // Day-window picker
+  (function () {
+    var sel = $("window-mode");
+    Object.keys(TripCore.WINDOWS).forEach(function (k) {
+      sel.appendChild(el("option", { value: k, text: TripCore.WINDOWS[k].label }));
+    });
+    sel.value = state.windowMode || "daylight";
+    sel.addEventListener("change", function () {
+      state.windowMode = sel.value;
+      save();
+      if (check.result) plan(check.result);
+    });
+  })();
+
+  /* ---------------------------------------------------------------- views */
+  function setView(v) {
+    if (v === "check" && blocker()) v = "stops";
+    state.view = v;
     save();
-    var dlg = $("review");
-    if (typeof dlg.showModal === "function") dlg.showModal();
-    else dlg.setAttribute("open", "");
+    map.closePopup();
+    $("view-stops").hidden = v !== "stops";
+    $("view-check").hidden = v !== "check";
+    $("footer-stops").hidden = v !== "stops";
+    $("footer-check").hidden = v !== "check";
+    renderSteps();
+    $("panel-scroll").scrollTop = 0;
+    if (v === "check") runCheck();
+    else {
+      drawMap();
+      if (state.stops.length) fitAll();
+    }
+  }
+  function renderSteps() {
+    var v = state.view || "stops";
+    [["step-1", "stops"], ["step-2", "check"]].forEach(function (s) {
+      var li = $(s[0]);
+      var on = s[1] === v;
+      li.classList.toggle("is-active", on);
+      li.classList.toggle("is-done", v === "check" && s[1] === "stops");
+      var btn = li.querySelector("button");
+      if (on) btn.setAttribute("aria-current", "step");
+      else btn.removeAttribute("aria-current");
+    });
+    $("step-2").querySelector("button").disabled = !!blocker();
+  }
+  document.querySelectorAll(".steps button[data-step]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      setView(b.dataset.step);
+    });
+  });
+  $("back-to-stops").addEventListener("click", function () {
+    setView("stops");
   });
 
   $("clear-all").addEventListener("click", function () {
@@ -857,6 +1382,7 @@
     renderStart();
     renderStops();
     renderSummary();
+    renderSteps();
     drawMap();
   }
 
@@ -870,4 +1396,6 @@
   commit();
   if (state.start || state.stops.length) fitAll();
   if (!state.start) locate(false);
+  // Reopen where the person left off.
+  setView(state.view === "check" && !blocker() ? "check" : "stops");
 })();

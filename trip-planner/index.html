@@ -6,7 +6,7 @@
     <title>Trip Planner — Affan Dhankwala</title>
     <meta
       name="description"
-      content="Plan a road trip: set how long you have, pick stops on the map, and check whether it all fits."
+      content="Plan a road trip: set your dates, pick stops on the map, and check whether it all fits."
     />
     <link rel="icon" href="../photos/favicon.svg" type="image/svg+xml" />
     <!-- Apply saved theme before first paint to avoid a flash -->
@@ -56,97 +56,124 @@
 
     <main class="planner-app">
       <aside class="panel" aria-label="Trip setup">
-        <div class="panel__scroll">
+        <div class="panel__scroll" id="panel-scroll">
           <ol class="steps" aria-label="Planning steps">
-            <li class="steps__item is-active" aria-current="step"><span>1</span>Stops</li>
-            <li class="steps__item"><span>2</span>Route check</li>
-            <li class="steps__item"><span>3</span>Logistics</li>
+            <li class="steps__item" id="step-1"><button type="button" data-step="stops"><span>1</span>Stops</button></li>
+            <li class="steps__item" id="step-2"><button type="button" data-step="check"><span>2</span>Route check</button></li>
+            <li class="steps__item" id="step-3"><button type="button" disabled><span>3</span>Logistics</button></li>
           </ol>
 
-          <!-- How long -->
-          <section class="block" aria-labelledby="h-length">
-            <h2 class="block__title" id="h-length">How long is the trip?</h2>
-            <div class="length">
-              <label class="field">
-                <span class="field__label">Leave on</span>
-                <input id="start-date" type="date" class="input" />
-              </label>
-              <div class="field">
-                <span class="field__label" id="days-label">Days</span>
-                <div class="stepper" role="group" aria-labelledby="days-label">
+          <!-- ============ Step 1: stops ============ -->
+          <div class="view" id="view-stops">
+            <section class="block" aria-labelledby="h-length">
+              <h2 class="block__title" id="h-length">When is the trip?</h2>
+              <div class="length">
+                <label class="field">
+                  <span class="field__label">Leave on</span>
+                  <input id="start-date" type="date" class="input" />
+                </label>
+                <label class="field">
+                  <span class="field__label">Return on</span>
+                  <input id="end-date" type="date" class="input" />
+                </label>
+              </div>
+              <div class="length-days">
+                <div class="stepper" role="group" aria-label="Trip length in days">
                   <button type="button" class="stepper__btn" id="days-minus" aria-label="One day fewer">−</button>
-                  <input id="days" type="number" min="1" max="30" value="3" inputmode="numeric" class="stepper__input" aria-labelledby="days-label" />
+                  <input id="days" type="number" min="1" max="30" value="3" inputmode="numeric" class="stepper__input" aria-label="Days" />
                   <button type="button" class="stepper__btn" id="days-plus" aria-label="One day more">+</button>
                 </div>
+                <p class="hint" id="date-summary"></p>
               </div>
-            </div>
-            <p class="hint" id="date-summary"></p>
-          </section>
+            </section>
 
-          <!-- Start -->
-          <section class="block" aria-labelledby="h-start">
-            <h2 class="block__title" id="h-start">Starting from</h2>
-            <div class="start-card" id="start-card" hidden>
-              <span class="pin pin--start" aria-hidden="true">S</span>
-              <div class="start-card__text">
-                <b id="start-name"></b>
-                <span id="start-sub"></span>
+            <section class="block" aria-labelledby="h-start">
+              <h2 class="block__title" id="h-start">Starting from</h2>
+              <div class="start-card" id="start-card" hidden>
+                <span class="pin pin--start" aria-hidden="true">S</span>
+                <div class="start-card__text">
+                  <b id="start-name"></b>
+                  <span id="start-sub"></span>
+                </div>
+                <button type="button" class="link-btn" id="start-change">Change</button>
               </div>
-              <button type="button" class="link-btn" id="start-change">Change</button>
-            </div>
-            <div class="search" id="start-search">
-              <input
-                id="start-input"
-                class="input"
-                type="search"
-                placeholder="Search a city or address"
-                autocomplete="off"
-                role="combobox"
-                aria-expanded="false"
-                aria-controls="start-results"
-                aria-autocomplete="list"
-              />
-              <ul class="results" id="start-results" role="listbox" hidden></ul>
-              <button type="button" class="link-btn" id="use-location">Use my location</button>
-            </div>
-            <label class="check">
-              <input type="checkbox" id="round-trip" checked />
-              <span>End back here (round trip)</span>
-            </label>
-          </section>
+              <div class="search" id="start-search">
+                <input
+                  id="start-input"
+                  class="input"
+                  type="search"
+                  placeholder="Search a city or address"
+                  autocomplete="off"
+                  role="combobox"
+                  aria-expanded="false"
+                  aria-controls="start-results"
+                  aria-autocomplete="list"
+                />
+                <ul class="results" id="start-results" role="listbox" hidden></ul>
+                <button type="button" class="link-btn" id="use-location">Use my location</button>
+              </div>
+              <label class="check">
+                <input type="checkbox" id="round-trip" checked />
+                <span>End back here (round trip)</span>
+              </label>
+            </section>
 
-          <!-- Stops -->
-          <section class="block" aria-labelledby="h-stops">
-            <h2 class="block__title" id="h-stops">Where do you want to go?</h2>
-            <div class="search">
-              <input
-                id="stop-input"
-                class="input"
-                type="search"
-                placeholder="Type a place, e.g. Ruby Beach"
-                autocomplete="off"
-                role="combobox"
-                aria-expanded="false"
-                aria-controls="stop-results"
-                aria-autocomplete="list"
-              />
-              <ul class="results" id="stop-results" role="listbox" hidden></ul>
-            </div>
-            <p class="hint">Or click anywhere on the map and pick from <b>Near here</b>.</p>
+            <section class="block" aria-labelledby="h-stops">
+              <h2 class="block__title" id="h-stops">Where do you want to go?</h2>
+              <div class="search">
+                <input
+                  id="stop-input"
+                  class="input"
+                  type="search"
+                  placeholder="Type a place, e.g. Ruby Beach"
+                  autocomplete="off"
+                  role="combobox"
+                  aria-expanded="false"
+                  aria-controls="stop-results"
+                  aria-autocomplete="list"
+                />
+                <ul class="results" id="stop-results" role="listbox" hidden></ul>
+              </div>
+              <p class="hint">Or click anywhere on the map and pick from <b>Near here</b>.</p>
 
-            <ol class="stops" id="stops"></ol>
-            <div class="empty" id="stops-empty">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z" /><circle cx="12" cy="9.5" r="2.5" /></svg>
-              <span>No stops yet. Search above or click the map.</span>
+              <ol class="stops" id="stops"></ol>
+              <div class="empty" id="stops-empty">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z" /><circle cx="12" cy="9.5" r="2.5" /></svg>
+                <span>No stops yet. Search above or click the map.</span>
+              </div>
+              <button type="button" class="link-btn link-btn--muted" id="clear-all" hidden>Clear all stops</button>
+            </section>
+          </div>
+
+          <!-- ============ Step 2: route check ============ -->
+          <div class="view" id="view-check" hidden>
+            <div class="check-status" id="check-status" role="status" aria-live="polite"></div>
+            <div class="check-body" id="check-body" hidden>
+              <div class="verdict" id="verdict"></div>
+              <dl class="totals" id="totals"></dl>
+              <label class="window-pick">
+                <span>Plan each day within</span>
+                <select id="window-mode"></select>
+              </label>
+              <section class="suggest" id="suggest" hidden aria-labelledby="h-suggest">
+                <h3 id="h-suggest">Ways to make it fit</h3>
+                <ul id="suggest-list"></ul>
+              </section>
+              <ol class="days" id="days-list"></ol>
+              <p class="hint" id="check-foot"></p>
             </div>
-            <button type="button" class="link-btn link-btn--muted" id="clear-all" hidden>Clear all stops</button>
-          </section>
+          </div>
         </div>
 
-        <footer class="panel__footer">
+        <footer class="panel__footer" id="footer-stops">
           <div class="summary" id="summary"></div>
           <button type="button" class="btn-primary" id="continue" disabled>Continue</button>
           <p class="hint hint--center" id="continue-why"></p>
+        </footer>
+        <footer class="panel__footer panel__footer--row" id="footer-check" hidden>
+          <button type="button" class="btn-secondary" id="back-to-stops">Edit stops</button>
+          <button type="button" class="btn-primary" id="to-logistics" disabled title="Food, hotels and car come next">Continue to logistics</button>
+          <p class="hint hint--center">Logistics (food, hotels, car) is the next step being built.</p>
         </footer>
       </aside>
 
@@ -160,21 +187,6 @@
       </div>
     </main>
 
-    <dialog class="review" id="review" aria-labelledby="review-title">
-      <form method="dialog" class="review__inner">
-        <h2 id="review-title">Ready for the route check</h2>
-        <p class="hint">Next, the planner works out whether these stops fit in your time and draws the drive route.</p>
-        <dl class="review__facts" id="review-facts"></dl>
-        <ol class="review__stops" id="review-stops"></ol>
-        <p class="review__note">
-          Your trip is saved in this browser. The route check is the next piece being built.
-        </p>
-        <div class="review__actions">
-          <button class="btn-secondary" value="close">Back to editing</button>
-        </div>
-      </form>
-    </dialog>
-
     <script
       src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"
       integrity="sha512-puJW3E/qXDqYp9IfhAI54BJEaWIfloJ7JWs7OeD5i6ruC9JZL1gERT1wjtwXFlh7CjE7ZJ+/vcRZRkIYIb6p4g=="
@@ -182,6 +194,7 @@
       referrerpolicy="no-referrer"
     ></script>
     <script src="../theme.js"></script>
+    <script src="planner-core.js"></script>
     <script src="planner.js"></script>
   </body>
 </html>

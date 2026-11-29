@@ -1,0 +1,399 @@
+/* Trip Planner core: pure functions, no DOM, no network.
+   Daylight windows, drive-time buffers, day-by-day scheduling, stop ordering.
+   Exposed as window.TripCore. */
+(function (root) {
+  "use strict";
+
+  var HOUR = 3600000;
+  var MIN = 60000;
+
+  /* ------------------------------------------------------------- dates */
+  function addDays(d, n) {
+    var x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    x.setDate(x.getDate() + n);
+    return x;
+  }
+  function atLocalHour(d, h) {
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(h), Math.round((h % 1) * 60));
+  }
+
+  /* ---------------------------------------------------------- daylight */
+  // Sunrise/sunset algorithm from the Almanac for Computers (USNO), accurate to ~1-2 min.
+  // zenith 90.833 = sunrise/sunset, 96 = civil twilight.
+  function mod(a, b) {
+    return a - b * Math.floor(a / b);
+  }
+  function sunEvent(date, lat, lng, zenith, rising) {
+    var rad = Math.PI / 180;
+    var y = date.getFullYear();
+    var start = Date.UTC(y, 0, 1);
+    var dayUTC = Date.UTC(y, date.getMonth(), date.getDate());
+    var N = Math.round((dayUTC - start) / 86400000) + 1;
+    var lngHour = lng / 15;
+    var t = N + ((rising ? 6 : 18) - lngHour) / 24;
+    var M = 0.9856 * t - 3.289;
+    var L = mod(M + 1.916 * Math.sin(M * rad) + 0.02 * Math.sin(2 * M * rad) + 282.634, 360);
+    var RA = mod(Math.atan(0.91764 * Math.tan(L * rad)) / rad, 360);
+    RA = (RA + Math.floor(L / 90) * 90 - Math.floor(RA / 90) * 90) / 15;
+    var sinDec = 0.39782 * Math.sin(L * rad);
+    var cosDec = Math.cos(Math.asin(sinDec));
+    var cosH = (Math.cos(zenith * rad) - sinDec * Math.sin(lat * rad)) / (cosDec * Math.cos(lat * rad));
+    if (cosH > 1 || cosH < -1) return null; // sun never rises / never sets that day
+    var H = (rising ? 360 - Math.acos(cosH) / rad : Math.acos(cosH) / rad) / 15;
+    var UT = mod(H + RA - 0.06571 * t - 6.622 - lngHour, 24);
+    // UT is hours past midnight UTC, but on which UTC date? Pick the one nearest local solar noon.
+    var res = dayUTC + UT * HOUR;
+    var noon = dayUTC + (12 - lngHour) * HOUR;
+    while (res - noon > 12 * HOUR) res -= 24 * HOUR;
+    while (noon - res > 12 * HOUR) res += 24 * HOUR;
+    return new Date(res);
+  }
+  function daylight(date, lat, lon) {
+    var dawn = sunEvent(date, lat, lon, 96, true);
+    var dusk = sunEvent(date, lat, lon, 96, false);
+    var rise = sunEvent(date, lat, lon, 90.833, true);
+    var set = sunEvent(date, lat, lon, 90.833, false);
+    if (!dawn || !dusk || !rise || !set) return null;
+    return { dawn: dawn, dusk: dusk, rise: rise, set: set };
+  }
+
+  var WINDOWS = {
+    daylight: { label: "Daylight (dawn to dusk)" },
+    "8-18": { label: "8 am – 6 pm", from: 8, to: 18 },
+    "8-20": { label: "8 am – 8 pm", from: 8, to: 20 },
+    "7-22": { label: "7 am – 10 pm", from: 7, to: 22 },
+  };
+
+  // The usable window for one day. Daylight = civil dawn to civil dusk at that spot.
+  function dayWindow(mode, date, lat, lon) {
+    var light = daylight(date, lat, lon);
+    if (mode === "daylight") {
+      if (light) return { start: light.dawn, end: light.dusk, light: light };
+      // Polar day/night: fall back to a fixed window.
+      return { start: atLocalHour(date, 8), end: atLocalHour(date, 20), light: null };
+    }
+    var w = WINDOWS[mode] || WINDOWS["8-20"];
+    return { start: atLocalHour(date, w.from), end: atLocalHour(date, w.to), light: light };
+  }
+
+  /* ------------------------------------------------------ drive buffer */
+  // Routing engines are optimistic on slow, winding roads (the WesternWA26 log found
+  // SR-112-type legs 15-20% under). Pad by the leg's average speed.
+  function roadFactor(distM, durS) {
+    if (!durS) return 1;
+    var kmh = distM / 1000 / (durS / 3600);
+    if (kmh < 60) return 1.2;
+    if (kmh < 85) return 1.1;
+    return 1.03;
+  }
+
+  /* -------------------------------------------------------- scheduling */
+  /* points: [{name, lat, lon}] - start, each stop, and (round trip) start again.
+     legs:   [{dur (seconds, buffered), dist (meters)}] - points.length - 1 of them.
+     stops:  [{name, minutes}] in visiting order.
+     Returns { days: [...], legDay: [dayIndex per leg], daysUsed }. */
+  function schedule(o) {
+    var days = [];
+    var legDay = [];
+    var loc = o.points[0];
+    var day = null;
+    var guard = 0;
+
+    function openDay(departName) {
+      var i = days.length;
+      var date = addDays(o.startDate, i);
+      var w = dayWindow(o.mode, date, loc.lat, loc.lon);
+      day = {
+        index: i,
+        date: date,
+        start: w.start,
+        end: w.end,
+        light: w.light,
+        cursor: w.start.getTime(),
+        items: [{ kind: "depart", at: w.start, name: departName || loc.name, enRoute: !!departName }],
+        driveMs: 0,
+        visitMs: 0,
+        over: 0,
+        overnight: null,
+        finish: null,
+      };
+      days.push(day);
+    }
+    function closeDay(label, departName) {
+      day.overnight = label;
+      openDay(departName);
+    }
+    function left() {
+      return day.end.getTime() - day.cursor;
+    }
+    function busy() {
+      return day.cursor > day.start.getTime();
+    }
+    function windowMs() {
+      return day.end.getTime() - day.start.getTime();
+    }
+    function addDrive(ms, distM, dest, partial) {
+      day.items.push({ kind: "drive", at: new Date(day.cursor), dur: ms, dist: distM, to: dest.name, partial: partial });
+      day.cursor += ms;
+      day.driveMs += ms;
+    }
+
+    openDay();
+    var lastLeg = o.legs.length - 1;
+    for (var k = 0; k <= lastLeg; k++) {
+      var leg = o.legs[k];
+      var dest = o.points[k + 1];
+      var isHome = o.roundTrip && k === lastLeg;
+      var visitMs = isHome ? 0 : o.stops[k].minutes * MIN;
+      var driveMs = leg.dur * 1000;
+
+      // Not enough day left for the drive plus the visit: sleep here, go in the morning.
+      if (busy() && driveMs + visitMs > left()) closeDay("near " + loc.name);
+      legDay[k] = day.index;
+
+      // A drive longer than what's left of the day gets split across days.
+      var remaining = driveMs;
+      while (remaining > left() && guard++ < 200) {
+        var midDrive = remaining < driveMs;
+        if (left() < 45 * MIN) {
+          if (midDrive) closeDay("en route to " + dest.name, "on to " + dest.name);
+          else closeDay(busy() ? "near " + loc.name : null);
+          continue;
+        }
+        var part = left();
+        addDrive(part, (leg.dist * part) / driveMs, dest, true);
+        remaining -= part;
+        closeDay("en route to " + dest.name, "on to " + dest.name);
+      }
+      addDrive(remaining, (leg.dist * remaining) / driveMs, dest, remaining < driveMs);
+      loc = dest;
+
+      if (isHome) {
+        day.items.push({ kind: "home", at: new Date(day.cursor), name: dest.name });
+        day.finish = "home";
+        break;
+      }
+      // Arrived too late to do the visit justice: stay nearby, visit first thing tomorrow.
+      if (visitMs > left() && visitMs <= windowMs()) closeDay("near " + dest.name);
+      day.items.push({ kind: "visit", at: new Date(day.cursor), dur: visitMs, name: dest.name, stop: k });
+      day.cursor += visitMs;
+      day.visitMs += visitMs;
+      if (day.cursor > day.end.getTime()) day.over = Math.max(day.over, day.cursor - day.end.getTime());
+    }
+    if (!o.roundTrip) day.finish = "end";
+
+    days.forEach(function (d) {
+      d.used = d.cursor - d.start.getTime();
+      d.window = d.end.getTime() - d.start.getTime();
+      d.util = d.window > 0 ? d.used / d.window : 1;
+      d.over = Math.max(d.over, d.cursor - d.end.getTime(), 0);
+      d.finishAt = new Date(d.cursor);
+    });
+    return { days: days, legDay: legDay, daysUsed: days.length };
+  }
+
+  /* ---------------------------------------------------------- ordering */
+  // matrix[i][j]: seconds from point i to j. Index 0 is the start, 1..n are stops.
+  function orderCost(m, order, roundTrip) {
+    if (!order.length) return 0;
+    var c = m[0][order[0]];
+    for (var i = 1; i < order.length; i++) c += m[order[i - 1]][order[i]];
+    if (roundTrip) c += m[order[order.length - 1]][0];
+    return c;
+  }
+
+  function permutations(arr, fn) {
+    var a = arr.slice();
+    var c = a.map(function () {
+      return 0;
+    });
+    fn(a);
+    var i = 0;
+    while (i < a.length) {
+      if (c[i] < i) {
+        var j = i % 2 ? c[i] : 0;
+        var t = a[j];
+        a[j] = a[i];
+        a[i] = t;
+        fn(a);
+        c[i]++;
+        i = 0;
+      } else {
+        c[i] = 0;
+        i++;
+      }
+    }
+  }
+
+  // Exact for up to 8 stops, nearest-neighbour + 2-opt beyond that.
+  function bestOrder(m, n, roundTrip) {
+    var ids = [];
+    for (var i = 1; i <= n; i++) ids.push(i);
+    if (n <= 1) return { order: ids, cost: orderCost(m, ids, roundTrip) };
+    var best = null;
+    var bestCost = Infinity;
+    if (n <= 8) {
+      permutations(ids, function (p) {
+        var c = orderCost(m, p, roundTrip);
+        if (c < bestCost) {
+          bestCost = c;
+          best = p.slice();
+        }
+      });
+      return { order: best, cost: bestCost };
+    }
+    var left = ids.slice();
+    var order = [];
+    var cur = 0;
+    while (left.length) {
+      var bi = 0;
+      for (var k = 1; k < left.length; k++) if (m[cur][left[k]] < m[cur][left[bi]]) bi = k;
+      cur = left.splice(bi, 1)[0];
+      order.push(cur);
+    }
+    bestCost = orderCost(m, order, roundTrip);
+    var improved = true;
+    var rounds = 0;
+    while (improved && rounds++ < 50) {
+      improved = false;
+      for (var a = 0; a < n - 1; a++) {
+        for (var b = a + 1; b < n; b++) {
+          var cand = order.slice(0, a).concat(order.slice(a, b + 1).reverse(), order.slice(b + 1));
+          var cc = orderCost(m, cand, roundTrip);
+          if (cc < bestCost - 1) {
+            order = cand;
+            bestCost = cc;
+            improved = true;
+          }
+        }
+      }
+    }
+    return { order: order, cost: bestCost };
+  }
+
+  /* Find a visiting order worth suggesting. Ranks by days needed, then time past the
+     day window, then driving: the shortest drive can still pack into more days.
+     o: { matrix, distances, start, stops, roundTrip, startDate, mode }
+     Returns { order (1-based stop indices), days, curDays, saved (s of driving) } or null. */
+  function suggestOrder(o) {
+    var n = o.stops.length;
+    if (n < 2) return null;
+    function evaluate(order) {
+      var points = [o.start];
+      var legs = [];
+      var prev = 0;
+      order.forEach(function (s) {
+        points.push(o.stops[s - 1]);
+        legs.push({ dur: o.matrix[prev][s], dist: o.distances ? o.distances[prev][s] : 0 });
+        prev = s;
+      });
+      if (o.roundTrip) {
+        points.push(o.start);
+        legs.push({ dur: o.matrix[prev][0], dist: o.distances ? o.distances[prev][0] : 0 });
+      }
+      var plan = schedule({
+        points: points,
+        legs: legs,
+        stops: order.map(function (s) {
+          return o.stops[s - 1];
+        }),
+        roundTrip: o.roundTrip,
+        startDate: o.startDate,
+        mode: o.mode,
+      });
+      var over = plan.days.reduce(function (a, d) {
+        return a + d.over;
+      }, 0);
+      return { order: order.slice(), days: plan.daysUsed, over: over, drive: orderCost(o.matrix, order, o.roundTrip) };
+    }
+    function better(a, b) {
+      if (a.days !== b.days) return a.days < b.days;
+      if (Math.abs(a.over - b.over) > 5 * MIN) return a.over < b.over;
+      return a.drive < b.drive;
+    }
+    var ids = [];
+    for (var i = 1; i <= n; i++) ids.push(i);
+    var cur = evaluate(ids);
+    var best = cur;
+    if (n <= 6) {
+      permutations(ids, function (p) {
+        var c = evaluate(p);
+        if (better(c, best)) best = c;
+      });
+    } else {
+      var drive = bestOrder(o.matrix, n, o.roundTrip).order;
+      [drive, drive.slice().reverse()].forEach(function (p) {
+        var c = evaluate(p);
+        if (better(c, best)) best = c;
+      });
+    }
+    var saved = cur.drive - best.drive;
+    var fewerDays = best.days < cur.days;
+    if (!fewerDays && !(best.over < cur.over - 15 * MIN) && !(saved > 15 * 60 && saved > cur.drive * 0.05)) return null;
+    return { order: best.order, days: best.days, curDays: cur.days, saved: saved };
+  }
+
+  // Time saved by skipping each stop: its visit plus the detour to reach it.
+  function dropSavings(m, order, minutes, roundTrip) {
+    var n = order.length;
+    return order
+      .map(function (s, p) {
+        var prev = p === 0 ? 0 : order[p - 1];
+        var next = p === n - 1 ? (roundTrip ? 0 : null) : order[p + 1];
+        var detour = m[prev][s] + (next != null ? m[s][next] - m[prev][next] : 0);
+        return { stop: s - 1, seconds: Math.max(0, detour) + minutes[s - 1] * 60 };
+      })
+      .sort(function (a, b) {
+        return b.seconds - a.seconds;
+      });
+  }
+
+  /* ---------------------------------------------------------- geometry */
+  // Cut a route line into legs at each (snapped) waypoint, walking forward so
+  // out-and-back routes that pass a point twice are cut at the right visit.
+  function splitGeometry(coords, waypoints) {
+    var legs = [];
+    var from = 0;
+    function d2(a, b) {
+      var dx = (a[0] - b[0]) * Math.cos((a[1] * Math.PI) / 180);
+      var dy = a[1] - b[1];
+      return dx * dx + dy * dy;
+    }
+    var NEAR = Math.pow(0.0004, 2); // ~40 m
+    for (var w = 1; w < waypoints.length; w++) {
+      var target = waypoints[w];
+      var hit = -1;
+      var bestI = from;
+      var bestD = Infinity;
+      for (var i = from; i < coords.length; i++) {
+        var dd = d2(coords[i], target);
+        if (dd < bestD) {
+          bestD = dd;
+          bestI = i;
+        }
+        if (dd < NEAR && i > from) {
+          hit = i;
+          break;
+        }
+      }
+      var cut = w === waypoints.length - 1 ? coords.length - 1 : hit >= 0 ? hit : bestI;
+      legs.push(coords.slice(from, cut + 1));
+      from = cut;
+    }
+    return legs;
+  }
+
+  root.TripCore = {
+    addDays: addDays,
+    daylight: daylight,
+    dayWindow: dayWindow,
+    WINDOWS: WINDOWS,
+    roadFactor: roadFactor,
+    schedule: schedule,
+    orderCost: orderCost,
+    bestOrder: bestOrder,
+    suggestOrder: suggestOrder,
+    dropSavings: dropSavings,
+    splitGeometry: splitGeometry,
+  };
+})(window);

@@ -1,5 +1,5 @@
 /* Trip Planner — step 1: trip length, starting point, and stops.
-   No backend. Map: Leaflet + CARTO/Esri tiles. Search + reverse geocode: Photon.
+   No backend. Map: Leaflet + OpenStreetMap/Esri tiles. Search + reverse geocode: Photon.
    "Near here": Photon reverse search filtered to sightseeing tags. Trip state is saved to localStorage. */
 (function () {
   "use strict";

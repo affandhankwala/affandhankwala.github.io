@@ -6,6 +6,24 @@
 
   var HOUR = 3600000;
   var MIN = 60000;
+  var SPLIT_VISIT = 240 * MIN; // visits this long (half day+) may span two days
+  var MIN_PART = 90 * MIN; // ...but only start one with at least this much day left
+
+  /* ---------------------------------------------------- suggested time */
+  // Typical time at a place by its OpenStreetMap type. Rough and deliberately round.
+  var SUGGESTED = {
+    city: 240, town: 180, village: 90, hamlet: 45, suburb: 60, neighbourhood: 60, quarter: 60,
+    locality: 45, island: 180, national_park: 240, protected_area: 180, nature_reserve: 120,
+    park: 60, garden: 60, beach: 60, peak: 180, volcano: 240, waterfall: 90, viewpoint: 30,
+    attraction: 60, museum: 90, zoo: 180, aquarium: 120, theme_park: 360, gallery: 60,
+    cave_entrance: 90, hot_spring: 120, glacier: 120, arch: 45, lighthouse: 45, castle: 90,
+    fort: 90, monument: 20, memorial: 20, ruins: 45, water: 45, lake: 45, bay: 45,
+    trailhead: 120, camp_site: 60, picnic_site: 45, winery: 60, brewery: 60,
+    restaurant: 60, cafe: 30, fuel: 15,
+  };
+  function suggestedMinutes(type) {
+    return SUGGESTED[type] || 60;
+  }
 
   /* ------------------------------------------------------------- dates */
   function addDays(d, n) {
@@ -90,7 +108,7 @@
   /* -------------------------------------------------------- scheduling */
   /* points: [{name, lat, lon}] - start, each stop, and (round trip) start again.
      legs:   [{dur (seconds, buffered), dist (meters)}] - points.length - 1 of them.
-     stops:  [{name, minutes}] in visiting order.
+     stops:  [{name, minutes, nights}] in visiting order. nights > 0 = stay over, minutes ignored.
      Returns { days: [...], legDay: [dayIndex per leg], daysUsed }. */
   function schedule(o) {
     var days = [];
@@ -113,6 +131,7 @@
         items: [{ kind: "depart", at: w.start, name: departName || loc.name, enRoute: !!departName }],
         driveMs: 0,
         visitMs: 0,
+        stayMs: 0, // time at a planned overnight stop: flexible, so it doesn't make a day "full"
         over: 0,
         overnight: null,
         finish: null,
@@ -138,17 +157,32 @@
       day.driveMs += ms;
     }
 
+    function addVisit(ms, dest, k, extra) {
+      var it = { kind: "visit", at: new Date(day.cursor), dur: ms, name: dest.name, stop: k };
+      for (var key in extra || {}) it[key] = extra[key];
+      day.items.push(it);
+      day.cursor += ms;
+      day.visitMs += ms;
+      if (it.stay) day.stayMs += ms;
+      if (day.cursor > day.end.getTime()) day.over = Math.max(day.over, day.cursor - day.end.getTime());
+    }
+
     openDay();
     var lastLeg = o.legs.length - 1;
     for (var k = 0; k <= lastLeg; k++) {
       var leg = o.legs[k];
       var dest = o.points[k + 1];
       var isHome = o.roundTrip && k === lastLeg;
-      var visitMs = isHome ? 0 : o.stops[k].minutes * MIN;
+      var stop = isHome ? null : o.stops[k];
+      var nights = stop ? stop.nights || 0 : 0;
+      var visitMs = stop && !nights ? stop.minutes * MIN : 0;
       var driveMs = leg.dur * 1000;
+      // How much of the visit has to happen today for leaving now to be worth it.
+      // Long visits can start this afternoon and carry on tomorrow; an overnight stay only needs the drive.
+      var needToday = visitMs >= SPLIT_VISIT ? Math.min(visitMs, MIN_PART) : visitMs;
 
-      // Not enough day left for the drive plus the visit: sleep here, go in the morning.
-      if (busy() && driveMs + visitMs > left()) closeDay("near " + loc.name);
+      // Not enough day left for the drive plus that much visit: sleep here, go in the morning.
+      if (busy() && driveMs + needToday > left()) closeDay("near " + loc.name);
       legDay[k] = day.index;
 
       // A drive longer than what's left of the day gets split across days.
@@ -173,19 +207,45 @@
         day.finish = "home";
         break;
       }
-      // Arrived too late to do the visit justice: stay nearby, visit first thing tomorrow.
-      if (visitMs > left() && visitMs <= windowMs()) closeDay("near " + dest.name);
-      day.items.push({ kind: "visit", at: new Date(day.cursor), dur: visitMs, name: dest.name, stop: k });
-      day.cursor += visitMs;
-      day.visitMs += visitMs;
-      if (day.cursor > day.end.getTime()) day.over = Math.max(day.over, day.cursor - day.end.getTime());
+      var lastStop = !o.roundTrip && k === lastLeg;
+
+      // Planned stay: the rest of today here, sleep here, extra nights are full days here.
+      if (nights) {
+        addVisit(Math.max(0, left()), dest, k, { nights: nights, stay: "arrive" });
+        if (lastStop) continue; // a one-way trip simply ends here
+        for (var n = 1; n <= nights; n++) {
+          closeDay("in " + dest.name);
+          if (n < nights) addVisit(windowMs(), dest, k, { stay: "full" });
+        }
+        continue;
+      }
+
+      if (visitMs > left()) {
+        if (visitMs >= SPLIT_VISIT && left() >= MIN_PART) {
+          // Long visit: use the rest of today, finish tomorrow morning.
+          var rest = visitMs - left();
+          addVisit(left(), dest, k, { split: "start" });
+          closeDay("near " + dest.name);
+          while (rest > left() && guard++ < 200) {
+            rest -= left();
+            addVisit(left(), dest, k, { split: "middle" });
+            closeDay("near " + dest.name);
+          }
+          addVisit(rest, dest, k, { split: "end" });
+          continue;
+        }
+        // Arrived too late to do a short visit justice: stay nearby, visit first thing tomorrow.
+        if (visitMs <= windowMs()) closeDay("near " + dest.name);
+      }
+      addVisit(visitMs, dest, k);
     }
     if (!o.roundTrip) day.finish = "end";
 
     days.forEach(function (d) {
       d.used = d.cursor - d.start.getTime();
       d.window = d.end.getTime() - d.start.getTime();
-      d.util = d.window > 0 ? d.used / d.window : 1;
+      d.busy = d.used - d.stayMs;
+      d.util = d.window > 0 ? d.busy / d.window : 1;
       d.over = Math.max(d.over, d.cursor - d.end.getTime(), 0);
       d.finishAt = new Date(d.cursor);
     });
@@ -393,6 +453,7 @@
     orderCost: orderCost,
     bestOrder: bestOrder,
     suggestOrder: suggestOrder,
+    suggestedMinutes: suggestedMinutes,
     dropSavings: dropSavings,
     splitGeometry: splitGeometry,
   };

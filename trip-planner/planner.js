@@ -6,17 +6,35 @@
 
   var STORAGE_KEY = "tripPlanner.v1";
   var PHOTON = "https://photon.komoot.io";
+  // A stop's "dur" is "auto" (suggested from the place type), a number of minutes, or nights ("n1", "n2").
   var TIME_OPTIONS = [
-    [15, "15 min"],
-    [30, "30 min"],
-    [60, "1 hr"],
-    [90, "1.5 hr"],
-    [120, "2 hr"],
-    [180, "3 hr"],
-    [240, "Half day"],
-    [480, "Full day"],
+    ["15", "15 min"],
+    ["30", "30 min"],
+    ["60", "1 hr"],
+    ["90", "1.5 hr"],
+    ["120", "2 hr"],
+    ["180", "3 hr"],
+    ["240", "Half day"],
+    ["480", "Full day"],
+    ["n1", "Stay 1 night"],
+    ["n2", "Stay 2 nights"],
   ];
   var KM_PER_MI = 1.609344;
+
+  // Sets the derived minutes/nights the scheduler reads from the stop's chosen duration.
+  function applyDur(s) {
+    if (s.dur === "n1" || s.dur === "n2") {
+      s.nights = s.dur === "n1" ? 1 : 2;
+      s.minutes = 0;
+    } else if (s.dur === "auto") {
+      s.nights = 0;
+      s.minutes = TripCore.suggestedMinutes(s.type);
+    } else {
+      s.nights = 0;
+      s.minutes = parseInt(s.dur, 10) || 60;
+    }
+    return s;
+  }
 
   /* ---------------------------------------------------------------- state */
   var state = load() || {
@@ -33,6 +51,11 @@
       if (!raw) return null;
       var s = JSON.parse(raw);
       if (!s || !Array.isArray(s.stops)) return null;
+      s.stops.forEach(function (st) {
+        // Trips saved before "Suggested" existed keep the time that was picked.
+        if (st.dur == null) st.dur = String(st.minutes || 60);
+        applyDur(st);
+      });
       return s;
     } catch (e) {
       return null;
@@ -140,10 +163,16 @@
       name: name,
       sub: sub,
       kind: kind,
+      type: placeType(p),
       lat: c ? c[1] : 0,
       lon: c ? c[0] : 0,
       osm: p.osm_type && p.osm_id ? p.osm_type + p.osm_id : null,
     };
+  }
+  // OpenStreetMap type used for the suggested visit time ("city", "waterfall", ...).
+  function placeType(p) {
+    if (p.osm_key === "boundary" && p.osm_value === "administrative") return "city";
+    return p.osm_value && p.osm_value !== "yes" ? String(p.osm_value) : "";
   }
 
   /* ------------------------------------------------------------------ map */
@@ -410,8 +439,10 @@
       lat: p.lat,
       lon: p.lon,
       osm: p.osm || null,
-      minutes: 60,
+      type: p.type || "",
+      dur: "auto",
     };
+    applyDur(stop);
     state.stops.push(stop);
     lastAddedId = stop.id;
     commit();
@@ -454,13 +485,15 @@
     list.innerHTML = "";
     state.stops.forEach(function (s, i) {
       var sel = el("select", { "aria-label": "Time at " + s.name });
-      TIME_OPTIONS.forEach(function (o) {
-        var opt = el("option", { value: String(o[0]), text: o[1] });
-        if (o[0] === s.minutes) opt.selected = true;
+      var suggested = TripCore.suggestedMinutes(s.type);
+      [["auto", "Suggested (" + fmtMinutes(suggested) + ")"]].concat(TIME_OPTIONS).forEach(function (o) {
+        var opt = el("option", { value: o[0], text: o[1] });
+        if (o[0] === String(s.dur)) opt.selected = true;
         sel.appendChild(opt);
       });
       sel.addEventListener("change", function () {
-        s.minutes = parseInt(sel.value, 10);
+        s.dur = sel.value;
+        applyDur(s);
         commit();
       });
 
@@ -708,7 +741,7 @@
       if (km * 1000 > radiusM * 1.05) return;
       var big = p.extent ? 0.5 : 0; // features with an area tend to be the bigger draws
       var score = (KIND_RANK[kind] != null ? KIND_RANK[kind] : 3) - big + (km / (radiusM / 1000)) * 3;
-      out.push({ name: p.name, kind: kind, lat: pt.lat, lon: pt.lon, km: km, osm: p.osm_type && p.osm_id ? p.osm_type + p.osm_id : null, score: score });
+      out.push({ name: p.name, kind: kind, type: placeType(p), lat: pt.lat, lon: pt.lon, km: km, osm: p.osm_type && p.osm_id ? p.osm_type + p.osm_id : null, score: score });
     });
     out.sort(function (a, b) {
       return a.score - b.score;
@@ -771,6 +804,7 @@
         var name = good && p.name ? p.name : town ? "Near " + town : p.name || "Dropped pin";
         nearTown = town || "";
         spot.name = name;
+        spot.type = good && p.name ? placeType(p) : "";
         spot.sub = [good ? town : null, p.state].filter(Boolean).join(", ");
         spotName.textContent = name;
         spotSub.textContent = spot.sub || spotSub.textContent;
@@ -817,7 +851,7 @@
           var btn = el("button", { type: "button", class: "add-btn", text: already ? "Added" : "+ Add" });
           btn.disabled = already;
           btn.addEventListener("click", function () {
-            if (addStop({ name: it.name, sub: [it.kind, nearTown].filter(Boolean).join(" · "), lat: it.lat, lon: it.lon, osm: it.osm }, { keepView: true })) {
+            if (addStop({ name: it.name, sub: [it.kind, nearTown].filter(Boolean).join(" · "), lat: it.lat, lon: it.lon, osm: it.osm, type: it.type }, { keepView: true })) {
               btn.disabled = true;
               btn.textContent = "Added";
             }
@@ -871,7 +905,11 @@
     var n = state.stops.length;
     s.appendChild(el("span", null, [el("b", { text: String(n) }), n === 1 ? " stop" : " stops"]));
     s.appendChild(el("span", null, [el("b", { text: String(state.days) }), state.days === 1 ? " day" : " days"]));
-    if (n) s.appendChild(el("span", null, [el("b", { text: fmtMinutes(total) }), " at stops"]));
+    if (total) s.appendChild(el("span", null, [el("b", { text: fmtMinutes(total) }), " at stops"]));
+    var nights = state.stops.reduce(function (a, st) {
+      return a + (st.nights || 0);
+    }, 0);
+    if (nights) s.appendChild(el("span", null, [el("b", { text: String(nights) }), nights === 1 ? " planned night" : " planned nights"]));
     if (km > 0) s.appendChild(el("span", { title: "Straight-line distance. The real drive is longer; the route check works it out." }, [el("b", { text: "~" + Math.round(km / KM_PER_MI) + " mi" }), " straight-line"]));
 
     var why = blocker();
@@ -1127,7 +1165,7 @@
       title = spare > 0 ? "Fits in " + used + " of " + plural(have, "day") : "Fits in all " + plural(have, "day");
       sub =
         (spare > 0 ? plural(spare, "spare day") + ". " : "") +
-        "Busiest is Day " + (busiest.index + 1) + ": " + fmtDur(busiest.used) + " of " + fmtDur(busiest.window) + " " + windowWord + ".";
+        "Busiest is Day " + (busiest.index + 1) + ": " + fmtDur(busiest.busy) + " of " + fmtDur(busiest.window) + " " + windowWord + ".";
     }
     var v = $("verdict");
     v.className = "verdict verdict--" + tone;
@@ -1142,8 +1180,9 @@
       driveMs += l.dur * 1000;
       dist += l.dist;
     });
-    var visitMs = state.stops.reduce(function (a, s) {
-      return a + s.minutes * 60000;
+    // Actual time at stops as scheduled, so an overnight stay counts the afternoon spent there.
+    var visitMs = p.days.reduce(function (a, d) {
+      return a + d.visitMs;
     }, 0);
     var t = $("totals");
     t.innerHTML = "";
@@ -1257,8 +1296,16 @@
           el("li", { class: "row row--drive" }, [el("span", { class: "t" }), el("span", { text: "Drive " + fmtDur(it.dur) + " · " + fmtMi(it.dist) + (it.partial ? " (part of the drive)" : "") })])
         );
       } else if (it.kind === "visit") {
+        var note = fmtDur(it.dur);
+        var label = it.name;
+        if (it.stay === "arrive") note = (it.dur > 15 * 60000 ? "Rest of the day · " : "") + (it.nights > 1 ? it.nights + " nights" : "overnight");
+        else if (it.stay === "full") {
+          label = it.name + " (stay)";
+          note = "All day";
+        } else if (it.split === "start") note = fmtDur(it.dur) + ", more tomorrow";
+        else if (it.split) label = it.name + " (continued)";
         rows.appendChild(
-          el("li", { class: "row row--visit" }, [time, el("span", null, [el("span", { class: "pin pin--sm", text: String(it.stop + 1) }), el("b", { text: it.name }), el("em", { text: fmtDur(it.dur) })])])
+          el("li", { class: "row row--visit" }, [time, el("span", null, [el("span", { class: "pin pin--sm", text: String(it.stop + 1) }), el("b", { text: label }), el("em", { text: note })])])
         );
       } else if (it.kind === "home") {
         rows.appendChild(el("li", { class: "row row--depart" }, [time, el("span", { text: "Back at " + it.name })]));

@@ -1,4 +1,4 @@
-/* Trip Planner core: pure functions, no DOM, no network.
+/* Let's Go Somewhere — planner core: pure functions, no DOM, no network.
    Daylight windows, drive-time buffers, day-by-day scheduling, stop ordering.
    Exposed as window.TripCore. */
 (function (root) {

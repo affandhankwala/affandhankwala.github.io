@@ -1,0 +1,873 @@
+/* Trip Planner — step 1: trip length, starting point, and stops.
+   No backend. Map: Leaflet + CARTO/Esri tiles. Search + reverse geocode: Photon.
+   "Near here": Photon reverse search filtered to sightseeing tags. Trip state is saved to localStorage. */
+(function () {
+  "use strict";
+
+  var STORAGE_KEY = "tripPlanner.v1";
+  var PHOTON = "https://photon.komoot.io";
+  var TIME_OPTIONS = [
+    [15, "15 min"],
+    [30, "30 min"],
+    [60, "1 hr"],
+    [90, "1.5 hr"],
+    [120, "2 hr"],
+    [180, "3 hr"],
+    [240, "Half day"],
+    [480, "Full day"],
+  ];
+  var KM_PER_MI = 1.609344;
+
+  /* ---------------------------------------------------------------- state */
+  var state = load() || {
+    startDate: nextSaturday(),
+    days: 3,
+    start: null,
+    roundTrip: true,
+    stops: [],
+  };
+
+  function load() {
+    try {
+      var raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      var s = JSON.parse(raw);
+      if (!s || !Array.isArray(s.stops)) return null;
+      return s;
+    } catch (e) {
+      return null;
+    }
+  }
+  function save() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (e) {
+      /* storage unavailable; the page still works for this visit */
+    }
+  }
+
+  /* -------------------------------------------------------------- helpers */
+  function $(id) {
+    return document.getElementById(id);
+  }
+  function el(tag, attrs, kids) {
+    var n = document.createElement(tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (k) {
+        if (k === "text") n.textContent = attrs[k];
+        else if (k === "class") n.className = attrs[k];
+        else if (k.slice(0, 2) === "on") n.addEventListener(k.slice(2), attrs[k]);
+        else n.setAttribute(k, attrs[k]);
+      });
+    }
+    (kids || []).forEach(function (c) {
+      if (c != null) n.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+    });
+    return n;
+  }
+  function uid() {
+    return Math.random().toString(36).slice(2, 10);
+  }
+  function pad(n) {
+    return (n < 10 ? "0" : "") + n;
+  }
+  function isoDate(d) {
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+  }
+  function parseISO(s) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || "");
+    return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null;
+  }
+  function nextSaturday() {
+    var d = new Date();
+    d.setDate(d.getDate() + ((6 - d.getDay() + 7) % 7 || 7));
+    return isoDate(d);
+  }
+  function fmtDate(d) {
+    return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+  }
+  function fmtMinutes(m) {
+    if (m < 60) return m + " min";
+    var h = Math.floor(m / 60);
+    var r = m % 60;
+    return h + " hr" + (r ? " " + r + " min" : "");
+  }
+  function haversineKm(a, b) {
+    var R = 6371;
+    var dLat = ((b.lat - a.lat) * Math.PI) / 180;
+    var dLon = ((b.lon - a.lon) * Math.PI) / 180;
+    var la1 = (a.lat * Math.PI) / 180;
+    var la2 = (b.lat * Math.PI) / 180;
+    var h = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(la1) * Math.cos(la2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return 2 * R * Math.asin(Math.sqrt(h));
+  }
+  function debounce(fn, ms) {
+    var t;
+    return function () {
+      var args = arguments;
+      clearTimeout(t);
+      t = setTimeout(function () {
+        fn.apply(null, args);
+      }, ms);
+    };
+  }
+  var toastTimer;
+  function toast(msg) {
+    var t = $("toast");
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      t.hidden = true;
+    }, 2600);
+  }
+
+  /* Turn a Photon feature into {name, sub, kind, lat, lon, osm}. */
+  function fromPhoton(f) {
+    var p = f.properties || {};
+    var c = f.geometry && f.geometry.coordinates;
+    var street = [p.housenumber, p.street].filter(Boolean).join(" ");
+    var name = p.name || street || p.city || p.county || p.state || "Unnamed place";
+    var place = p.city && p.city !== name ? p.city : null;
+    var sub = [place, p.state, p.country === "United States" ? null : p.country]
+      .filter(Boolean)
+      .filter(function (v, i, arr) {
+        return arr.indexOf(v) === i && v !== name;
+      })
+      .join(", ");
+    var kind = p.osm_value && p.osm_value !== "yes" ? String(p.osm_value).replace(/_/g, " ") : "";
+    return {
+      name: name,
+      sub: sub,
+      kind: kind,
+      lat: c ? c[1] : 0,
+      lon: c ? c[0] : 0,
+      osm: p.osm_type && p.osm_id ? p.osm_type + p.osm_id : null,
+    };
+  }
+
+  /* ------------------------------------------------------------------ map */
+  var map = L.map("map", { zoomControl: true, worldCopyJump: true }).setView([39.5, -98.35], 4);
+
+  var layers = {
+    // OpenStreetMap's own tiles: free, no key. Dark mode darkens them with a CSS filter.
+    map: L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+      maxZoom: 19,
+      className: "tiles-osm",
+    }),
+    sat: L.layerGroup([
+      L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+        attribution: "Imagery &copy; Esri, Maxar, Earthstar Geographics",
+        maxZoom: 19,
+      }),
+      L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", {
+        maxZoom: 19,
+      }),
+    ]),
+  };
+  var layerMode = "map";
+  var activeLayer = null;
+
+  function applyLayer() {
+    var next = layerMode === "sat" ? layers.sat : layers.map;
+    if (next === activeLayer) return;
+    if (activeLayer) map.removeLayer(activeLayer);
+    next.addTo(map);
+    activeLayer = next;
+  }
+  applyLayer();
+  new MutationObserver(function () {
+    applyLayer();
+    if (typeof drawMap === "function") drawMap();
+  }).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-theme"],
+  });
+
+  document.querySelectorAll(".layer-toggle button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      layerMode = b.dataset.layer;
+      document.querySelectorAll(".layer-toggle button").forEach(function (o) {
+        var on = o === b;
+        o.classList.toggle("is-on", on);
+        o.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+      applyLayer();
+    });
+  });
+
+  var markerLayer = L.layerGroup().addTo(map);
+  var lineLayer = L.layerGroup().addTo(map);
+  var nearLayer = L.layerGroup().addTo(map);
+
+  function pinIcon(label, isStart) {
+    return L.divIcon({
+      className: "map-pin",
+      html: '<span class="pin' + (isStart ? " pin--start" : "") + '">' + label + "</span>",
+      iconSize: [28, 28],
+      iconAnchor: [14, 14],
+      popupAnchor: [0, -14],
+    });
+  }
+
+  function accentColor() {
+    return getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#6d8bff";
+  }
+
+  function drawMap() {
+    markerLayer.clearLayers();
+    lineLayer.clearLayers();
+    var pts = [];
+    if (state.start) {
+      L.marker([state.start.lat, state.start.lon], { icon: pinIcon("S", true), keyboard: false })
+        .bindTooltip("Start: " + state.start.name)
+        .addTo(markerLayer);
+      pts.push([state.start.lat, state.start.lon]);
+    }
+    state.stops.forEach(function (s, i) {
+      L.marker([s.lat, s.lon], { icon: pinIcon(String(i + 1)), keyboard: false })
+        .bindTooltip(i + 1 + ". " + s.name)
+        .addTo(markerLayer);
+      pts.push([s.lat, s.lon]);
+    });
+    if (state.start && state.roundTrip && state.stops.length) pts.push([state.start.lat, state.start.lon]);
+    if (pts.length > 1) {
+      L.polyline(pts, { color: accentColor(), weight: 3, opacity: 0.85, dashArray: "6 8" }).addTo(lineLayer);
+    }
+  }
+
+  function fitAll() {
+    var pts = state.stops.map(function (s) {
+      return [s.lat, s.lon];
+    });
+    if (state.start) pts.push([state.start.lat, state.start.lon]);
+    if (pts.length === 1) map.setView(pts[0], 10);
+    else if (pts.length > 1) map.fitBounds(pts, { padding: [50, 50], maxZoom: 12 });
+  }
+
+  /* -------------------------------------------------------- autocomplete */
+  function Autocomplete(input, list, onPick) {
+    var items = [];
+    var active = -1;
+    var ctrl = null;
+
+    function close() {
+      list.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+      active = -1;
+    }
+    function message(text) {
+      list.innerHTML = "";
+      list.appendChild(el("li", { class: "msg", text: text }));
+      list.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+    }
+    function render() {
+      list.innerHTML = "";
+      if (!items.length) return message("No matches. Try a nearby town or a different spelling.");
+      items.forEach(function (it, i) {
+        var li = el(
+          "li",
+          {
+            role: "option",
+            id: list.id + "-" + i,
+            "aria-selected": i === active ? "true" : "false",
+          },
+          [el("b", { text: it.name }), it.kind ? el("span", { class: "kind", text: it.kind }) : null, it.sub ? el("small", { text: it.sub }) : null]
+        );
+        li.addEventListener("mousedown", function (e) {
+          e.preventDefault();
+          pick(i);
+        });
+        list.appendChild(li);
+      });
+      list.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+    }
+    function pick(i) {
+      var it = items[i];
+      if (!it) return;
+      close();
+      input.value = "";
+      onPick(it);
+    }
+    var search = debounce(function (q) {
+      if (ctrl) ctrl.abort();
+      ctrl = new AbortController();
+      var c = map.getCenter();
+      var url = PHOTON + "/api/?limit=7&q=" + encodeURIComponent(q) + "&lat=" + c.lat.toFixed(4) + "&lon=" + c.lng.toFixed(4);
+      fetch(url, { signal: ctrl.signal })
+        .then(function (r) {
+          if (!r.ok) throw new Error("HTTP " + r.status);
+          return r.json();
+        })
+        .then(function (data) {
+          items = (data.features || []).map(fromPhoton);
+          active = items.length ? 0 : -1;
+          render();
+        })
+        .catch(function (err) {
+          if (err.name !== "AbortError") message("Search isn't responding. Check your connection and try again.");
+        });
+    }, 280);
+
+    input.addEventListener("input", function () {
+      var q = input.value.trim();
+      if (q.length < 2) {
+        if (ctrl) ctrl.abort();
+        close();
+        return;
+      }
+      message("Searching…");
+      search(q);
+    });
+    input.addEventListener("keydown", function (e) {
+      if (list.hidden) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (!items.length) return;
+        active = (active + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+        render();
+        input.setAttribute("aria-activedescendant", list.id + "-" + active);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        if (active >= 0) pick(active);
+      } else if (e.key === "Escape") {
+        close();
+      }
+    });
+    input.addEventListener("blur", function () {
+      setTimeout(close, 120);
+    });
+  }
+
+  /* -------------------------------------------------------------- stops */
+  function findDuplicate(p) {
+    for (var i = 0; i < state.stops.length; i++) {
+      var s = state.stops[i];
+      if ((p.osm && s.osm === p.osm) || haversineKm(s, p) < 0.05) return s;
+    }
+    return null;
+  }
+
+  var lastAddedId = null;
+  function addStop(p, opts) {
+    var dup = findDuplicate(p);
+    if (dup) {
+      toast(dup.name + " is already a stop");
+      return false;
+    }
+    var stop = {
+      id: uid(),
+      name: p.name,
+      sub: p.sub || "",
+      lat: p.lat,
+      lon: p.lon,
+      osm: p.osm || null,
+      minutes: 60,
+    };
+    state.stops.push(stop);
+    lastAddedId = stop.id;
+    commit();
+    if (!opts || !opts.keepView) fitAll();
+    toast("Added " + stop.name);
+    return true;
+  }
+  function removeStop(id) {
+    state.stops = state.stops.filter(function (s) {
+      return s.id !== id;
+    });
+    commit();
+  }
+  function moveStop(id, dir) {
+    var i = state.stops.findIndex(function (s) {
+      return s.id === id;
+    });
+    var j = i + dir;
+    if (i < 0 || j < 0 || j >= state.stops.length) return;
+    var tmp = state.stops[i];
+    state.stops[i] = state.stops[j];
+    state.stops[j] = tmp;
+    commit();
+  }
+
+  var ICON_UP = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg>';
+  var ICON_DOWN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
+  var ICON_X = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+
+  function iconBtn(svg, label, onClick, disabled) {
+    var b = el("button", { type: "button", class: "icon-btn", "aria-label": label, title: label });
+    b.innerHTML = svg;
+    b.disabled = !!disabled;
+    b.addEventListener("click", onClick);
+    return b;
+  }
+
+  function renderStops() {
+    var list = $("stops");
+    list.innerHTML = "";
+    state.stops.forEach(function (s, i) {
+      var sel = el("select", { "aria-label": "Time at " + s.name });
+      TIME_OPTIONS.forEach(function (o) {
+        var opt = el("option", { value: String(o[0]), text: o[1] });
+        if (o[0] === s.minutes) opt.selected = true;
+        sel.appendChild(opt);
+      });
+      sel.addEventListener("change", function () {
+        s.minutes = parseInt(sel.value, 10);
+        commit();
+      });
+
+      var text = el("button", { type: "button", class: "stop__text", title: "Show on map" }, [
+        el("b", { text: s.name }),
+        s.sub ? el("span", { text: s.sub }) : null,
+      ]);
+      text.addEventListener("click", function () {
+        map.flyTo([s.lat, s.lon], Math.max(map.getZoom(), 11), { duration: 0.6 });
+      });
+
+      var li = el("li", { class: "stop" + (s.id === lastAddedId ? " is-new" : "") }, [
+        el("span", { class: "pin", "aria-hidden": "true", text: String(i + 1) }),
+        text,
+        el("div", { class: "stop__tools" }, [
+          iconBtn(ICON_UP, "Move " + s.name + " earlier", function () {
+            moveStop(s.id, -1);
+          }, i === 0),
+          iconBtn(ICON_DOWN, "Move " + s.name + " later", function () {
+            moveStop(s.id, 1);
+          }, i === state.stops.length - 1),
+          iconBtn(ICON_X, "Remove " + s.name, function () {
+            removeStop(s.id);
+          }),
+        ]),
+        el("label", { class: "stop__time" }, ["Time there", sel]),
+      ]);
+      list.appendChild(li);
+    });
+    lastAddedId = null;
+    $("stops-empty").hidden = state.stops.length > 0;
+    $("clear-all").hidden = state.stops.length < 2;
+  }
+
+  /* -------------------------------------------------------- trip length */
+  var dateInput = $("start-date");
+  var daysInput = $("days");
+
+  function clampDays(n) {
+    n = parseInt(n, 10);
+    if (isNaN(n)) n = 1;
+    return Math.min(30, Math.max(1, n));
+  }
+  function renderLength() {
+    dateInput.value = state.startDate || "";
+    daysInput.value = state.days;
+    var d = parseISO(state.startDate);
+    var out = $("date-summary");
+    if (!d) {
+      out.textContent = "Pick a date. Daylight, opening hours and road closures all depend on it.";
+      return;
+    }
+    var end = new Date(d);
+    end.setDate(end.getDate() + state.days - 1);
+    var nights = state.days - 1;
+    out.textContent =
+      state.days === 1
+        ? fmtDate(d) + " · day trip"
+        : fmtDate(d) + " → " + fmtDate(end) + " · " + nights + (nights === 1 ? " night" : " nights");
+  }
+  dateInput.addEventListener("change", function () {
+    state.startDate = dateInput.value;
+    commit();
+  });
+  daysInput.addEventListener("change", function () {
+    state.days = clampDays(daysInput.value);
+    commit();
+  });
+  $("days-minus").addEventListener("click", function () {
+    state.days = clampDays(state.days - 1);
+    commit();
+  });
+  $("days-plus").addEventListener("click", function () {
+    state.days = clampDays(state.days + 1);
+    commit();
+  });
+
+  /* -------------------------------------------------------------- start */
+  function setStart(p, opts) {
+    state.start = { name: p.name, sub: p.sub || "", lat: p.lat, lon: p.lon };
+    commit();
+    if (!opts || !opts.keepView) {
+      if (state.stops.length) fitAll();
+      else map.setView([p.lat, p.lon], 9);
+    }
+  }
+  function renderStart() {
+    var has = !!state.start;
+    $("start-card").hidden = !has;
+    $("start-search").hidden = has;
+    if (has) {
+      $("start-name").textContent = state.start.name;
+      $("start-sub").textContent = state.start.sub || state.start.lat.toFixed(3) + ", " + state.start.lon.toFixed(3);
+    }
+    $("round-trip").checked = state.roundTrip;
+  }
+  $("start-change").addEventListener("click", function () {
+    $("start-card").hidden = true;
+    $("start-search").hidden = false;
+    $("start-input").focus();
+  });
+  $("round-trip").addEventListener("change", function (e) {
+    state.roundTrip = e.target.checked;
+    commit();
+  });
+
+  function reverse(lat, lon) {
+    return fetch(PHOTON + "/reverse?limit=1&lat=" + lat.toFixed(5) + "&lon=" + lon.toFixed(5))
+      .then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      })
+      .then(function (data) {
+        var f = (data.features || [])[0];
+        return f ? f.properties || {} : {};
+      });
+  }
+
+  function locate(fromButton) {
+    if (!navigator.geolocation) {
+      if (fromButton) toast("This browser can't share your location");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      function (pos) {
+        var lat = pos.coords.latitude;
+        var lon = pos.coords.longitude;
+        setStart({ name: "My location", sub: "", lat: lat, lon: lon });
+        reverse(lat, lon)
+          .then(function (p) {
+            var town = p.city || p.town || p.village || p.county || p.name;
+            if (state.start && state.start.name === "My location") {
+              state.start.sub = [town, p.state].filter(Boolean).join(", ");
+              commit();
+            }
+          })
+          .catch(function () {});
+      },
+      function () {
+        if (fromButton) toast("Location is blocked. Search for your starting city instead.");
+      },
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 600000 }
+    );
+  }
+  $("use-location").addEventListener("click", function () {
+    locate(true);
+  });
+
+  /* ----------------------------------------------------------- near here */
+  var KIND_LABELS = {
+    "tourism=attraction": "Attraction",
+    "tourism=viewpoint": "Viewpoint",
+    "tourism=museum": "Museum",
+    "tourism=zoo": "Zoo",
+    "tourism=aquarium": "Aquarium",
+    "tourism=theme_park": "Theme park",
+    "tourism=gallery": "Gallery",
+    "natural=beach": "Beach",
+    "natural=peak": "Peak",
+    "natural=volcano": "Volcano",
+    "natural=waterfall": "Waterfall",
+    "waterway=waterfall": "Waterfall",
+    "natural=cave_entrance": "Cave",
+    "natural=arch": "Rock arch",
+    "natural=hot_spring": "Hot spring",
+    "natural=glacier": "Glacier",
+    "boundary=national_park": "National park",
+    "boundary=protected_area": "Protected area",
+    "leisure=nature_reserve": "Nature reserve",
+    "leisure=park": "Park",
+    "historic=castle": "Castle",
+    "historic=fort": "Fort",
+    "historic=monument": "Monument",
+    "historic=ruins": "Ruins",
+    "man_made=lighthouse": "Lighthouse",
+  };
+  var KIND_RANK = {
+    Attraction: 0, Viewpoint: 0, Waterfall: 0, Beach: 0, "National park": 0, Peak: 1, Volcano: 0,
+    "Hot spring": 0, Glacier: 0, "Rock arch": 0, Cave: 1, Lighthouse: 1, Museum: 1, Zoo: 1, Aquarium: 1,
+    "Theme park": 1, Castle: 1, Fort: 1, Ruins: 1, Monument: 2, Gallery: 2, "Nature reserve": 1, "Protected area": 2, Park: 4,
+  };
+
+  /* Photon reverse search filtered to sightseeing tags: fast, no key, nearest first. */
+  function fetchNearby(origin, radiusM) {
+    var tags = Object.keys(KIND_LABELS)
+      .map(function (k) {
+        return "&osm_tag=" + encodeURIComponent(k.replace("=", ":"));
+      })
+      .join("");
+    var url =
+      PHOTON + "/reverse?limit=40&radius=" + Math.round(radiusM / 1000) +
+      "&lat=" + origin.lat.toFixed(5) + "&lon=" + origin.lon.toFixed(5) + tags;
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () {
+      ctrl.abort();
+    }, 12000);
+    return fetch(url, { signal: ctrl.signal }).then(function (r) {
+      clearTimeout(timer);
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    });
+  }
+
+  function rankNearby(features, origin, radiusM) {
+    var seen = {};
+    var out = [];
+    features.forEach(function (f) {
+      var p = f.properties || {};
+      var c = f.geometry && f.geometry.coordinates;
+      if (!c || !p.name) return;
+      var kind = KIND_LABELS[p.osm_key + "=" + p.osm_value] || "Place";
+      // Skip generic labels like a park literally named "Park".
+      if (p.name.toLowerCase() === kind.toLowerCase()) return;
+      var key = p.name.toLowerCase();
+      if (seen[key]) return;
+      seen[key] = true;
+      var pt = { lat: c[1], lon: c[0] };
+      var km = haversineKm(origin, pt);
+      if (km * 1000 > radiusM * 1.05) return;
+      var big = p.extent ? 0.5 : 0; // features with an area tend to be the bigger draws
+      var score = (KIND_RANK[kind] != null ? KIND_RANK[kind] : 3) - big + (km / (radiusM / 1000)) * 3;
+      out.push({ name: p.name, kind: kind, lat: pt.lat, lon: pt.lon, km: km, osm: p.osm_type && p.osm_id ? p.osm_type + p.osm_id : null, score: score });
+    });
+    out.sort(function (a, b) {
+      return a.score - b.score;
+    });
+    return out.slice(0, 12);
+  }
+
+  function fmtDist(km) {
+    var mi = km / KM_PER_MI;
+    return mi < 0.2 ? "right here" : (mi < 10 ? mi.toFixed(1) : Math.round(mi)) + " mi";
+  }
+
+  var nearSpot = null;
+  var nearRadius = 15000;
+  var nearReq = 0;
+  var nearTown = "";
+
+  function openNearHere(latlng) {
+    nearSpot = { lat: latlng.lat, lon: latlng.lng };
+    nearTown = "";
+    nearLayer.clearLayers();
+    L.circleMarker(latlng, { radius: 7, color: "#fff", weight: 2, fillColor: accentColor(), fillOpacity: 1 }).addTo(nearLayer);
+
+    var spotName = el("b", { text: "Finding this spot…" });
+    var spotSub = el("span", { text: latlng.lat.toFixed(4) + ", " + latlng.lng.toFixed(4) });
+    var spotBtn = el("button", { type: "button", class: "add-btn add-btn--solid", text: "+ Add stop", disabled: "" });
+    var list = el("ul", { class: "nh__list" });
+    var radiusWrap = el("div", { class: "nh__radius", role: "group", "aria-label": "Search radius" });
+    [[5000, "5 km"], [15000, "15 km"], [40000, "40 km"]].forEach(function (o) {
+      var b = el("button", { type: "button", class: o[0] === nearRadius ? "is-on" : "", text: o[1] });
+      b.addEventListener("click", function () {
+        nearRadius = o[0];
+        radiusWrap.querySelectorAll("button").forEach(function (x) {
+          x.classList.toggle("is-on", x === b);
+        });
+        loadNearby(list);
+      });
+      radiusWrap.appendChild(b);
+    });
+
+    var content = el("div", { class: "nh" }, [
+      el("div", { class: "nh__eyebrow", text: "Near here" }),
+      el("div", { class: "nh__spot" }, [el("div", null, [spotName, spotSub]), spotBtn]),
+      el("div", { class: "nh__head" }, [el("span", { text: "Things to see nearby" }), radiusWrap]),
+      list,
+    ]);
+
+    var spot = { name: "Dropped pin", sub: "", lat: latlng.lat, lon: latlng.lng, osm: null };
+    spotBtn.addEventListener("click", function () {
+      if (addStop(spot, { keepView: true })) {
+        spotBtn.disabled = true;
+        spotBtn.textContent = "Added";
+      }
+    });
+
+    reverse(latlng.lat, latlng.lng)
+      .then(function (p) {
+        var good = /^(natural|tourism|leisure|place|boundary|historic|waterway)$/.test(p.osm_key || "");
+        var town = p.city || p.town || p.village || p.district || p.county;
+        var name = good && p.name ? p.name : town ? "Near " + town : p.name || "Dropped pin";
+        nearTown = town || "";
+        spot.name = name;
+        spot.sub = [good ? town : null, p.state].filter(Boolean).join(", ");
+        spotName.textContent = name;
+        spotSub.textContent = spot.sub || spotSub.textContent;
+      })
+      .catch(function () {
+        spotName.textContent = "Dropped pin";
+      })
+      .then(function () {
+        spotBtn.disabled = false;
+      });
+
+    L.popup({ maxWidth: 300, minWidth: 260, autoPanPadding: [30, 30] })
+      .setLatLng(latlng)
+      .setContent(content)
+      .openOn(map);
+
+    loadNearby(list);
+  }
+
+  function loadNearby(list) {
+    var req = ++nearReq;
+    var origin = nearSpot;
+    list.innerHTML = "";
+    list.appendChild(el("li", { class: "nh__msg", text: "Looking for things to see…" }));
+    nearLayer.eachLayer(function (l) {
+      if (l.options && l.options.isNearby) nearLayer.removeLayer(l);
+    });
+    fetchNearby(origin, nearRadius)
+      .then(function (data) {
+        if (req !== nearReq) return;
+        var items = rankNearby(data.features || [], origin, nearRadius);
+        list.innerHTML = "";
+        if (!items.length) {
+          list.appendChild(el("li", { class: "nh__msg", text: "Nothing listed within this distance. Try a wider radius." }));
+          return;
+        }
+        items.forEach(function (it) {
+          var dot = L.circleMarker([it.lat, it.lon], {
+            radius: 5, color: "#fff", weight: 1.5, fillColor: "#16181d", fillOpacity: 0.85, isNearby: true,
+          })
+            .bindTooltip(it.name)
+            .addTo(nearLayer);
+          var already = !!findDuplicate(it);
+          var btn = el("button", { type: "button", class: "add-btn", text: already ? "Added" : "+ Add" });
+          btn.disabled = already;
+          btn.addEventListener("click", function () {
+            if (addStop({ name: it.name, sub: [it.kind, nearTown].filter(Boolean).join(" · "), lat: it.lat, lon: it.lon, osm: it.osm }, { keepView: true })) {
+              btn.disabled = true;
+              btn.textContent = "Added";
+            }
+          });
+          var li = el("li", { class: "nh__item" }, [
+            el("div", null, [el("b", { text: it.name }), el("span", { text: it.kind + " · " + fmtDist(it.km) })]),
+            btn,
+          ]);
+          li.addEventListener("mouseenter", function () {
+            dot.setStyle({ fillColor: accentColor(), radius: 8 });
+          });
+          li.addEventListener("mouseleave", function () {
+            dot.setStyle({ fillColor: "#16181d", radius: 5 });
+          });
+          list.appendChild(li);
+        });
+      })
+      .catch(function () {
+        if (req !== nearReq) return;
+        list.innerHTML = "";
+        list.appendChild(el("li", { class: "nh__msg", text: "Couldn't load nearby places right now. You can still add this spot, or search by name." }));
+      });
+  }
+
+  map.on("click", function (e) {
+    openNearHere(e.latlng);
+  });
+  map.on("popupclose", function () {
+    nearLayer.clearLayers();
+    nearReq++;
+  });
+
+  /* ------------------------------------------------- summary + continue */
+  function renderSummary() {
+    var total = state.stops.reduce(function (a, s) {
+      return a + s.minutes;
+    }, 0);
+    var km = 0;
+    var pts = [];
+    if (state.start) pts.push(state.start);
+    pts = pts.concat(state.stops);
+    if (state.start && state.roundTrip && state.stops.length) pts.push(state.start);
+    for (var i = 1; i < pts.length; i++) km += haversineKm(pts[i - 1], pts[i]);
+
+    var s = $("summary");
+    s.innerHTML = "";
+    var n = state.stops.length;
+    s.appendChild(el("span", null, [el("b", { text: String(n) }), n === 1 ? " stop" : " stops"]));
+    s.appendChild(el("span", null, [el("b", { text: String(state.days) }), state.days === 1 ? " day" : " days"]));
+    if (n) s.appendChild(el("span", null, [el("b", { text: fmtMinutes(total) }), " at stops"]));
+    if (km > 0) s.appendChild(el("span", { title: "Straight-line distance. The real drive is longer; the route check works it out." }, [el("b", { text: "~" + Math.round(km / KM_PER_MI) + " mi" }), " straight-line"]));
+
+    var why = !state.startDate ? "Pick a start date to continue." : !state.start ? "Set a starting point to continue." : !n ? "Add at least one stop to continue." : "";
+    $("continue").disabled = !!why;
+    $("continue-why").textContent = why;
+  }
+
+  $("continue").addEventListener("click", function () {
+    var d = parseISO(state.startDate);
+    var end = new Date(d);
+    end.setDate(end.getDate() + state.days - 1);
+    var facts = $("review-facts");
+    facts.innerHTML = "";
+    [
+      ["Dates", fmtDate(d) + (state.days > 1 ? " → " + fmtDate(end) : "")],
+      ["Length", state.days + (state.days === 1 ? " day" : " days")],
+      ["Start", state.start.name + (state.start.sub ? " (" + state.start.sub + ")" : "")],
+      ["Ends", state.roundTrip ? "Back at the start" : "At the last stop"],
+    ].forEach(function (f) {
+      facts.appendChild(el("dt", { text: f[0] }));
+      facts.appendChild(el("dd", { text: f[1] }));
+    });
+    var ol = $("review-stops");
+    ol.innerHTML = "";
+    state.stops.forEach(function (s, i) {
+      ol.appendChild(
+        el("li", null, [el("span", { class: "pin", text: String(i + 1) }), el("span", { text: s.name }), el("span", { text: fmtMinutes(s.minutes) })])
+      );
+    });
+    state.readyAt = new Date().toISOString();
+    save();
+    var dlg = $("review");
+    if (typeof dlg.showModal === "function") dlg.showModal();
+    else dlg.setAttribute("open", "");
+  });
+
+  $("clear-all").addEventListener("click", function () {
+    var btn = $("clear-all");
+    if (btn.dataset.confirm !== "1") {
+      btn.dataset.confirm = "1";
+      btn.textContent = "Click again to remove all " + state.stops.length + " stops";
+      setTimeout(function () {
+        btn.dataset.confirm = "";
+        btn.textContent = "Clear all stops";
+      }, 3000);
+      return;
+    }
+    btn.dataset.confirm = "";
+    btn.textContent = "Clear all stops";
+    state.stops = [];
+    commit();
+  });
+
+  /* ---------------------------------------------------------------- boot */
+  function commit() {
+    save();
+    renderLength();
+    renderStart();
+    renderStops();
+    renderSummary();
+    drawMap();
+  }
+
+  Autocomplete($("stop-input"), $("stop-results"), function (p) {
+    addStop(p);
+  });
+  Autocomplete($("start-input"), $("start-results"), function (p) {
+    setStart(p);
+  });
+
+  commit();
+  if (state.start || state.stops.length) fitAll();
+  if (!state.start) locate(false);
+})();

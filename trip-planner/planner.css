@@ -1076,6 +1076,13 @@ body.is-dragging * {
   color: var(--text-muted);
 }
 
+.leaflet-marker-draggable .pin--start {
+  cursor: grab;
+}
+.leaflet-dragging .leaflet-marker-draggable .pin--start {
+  cursor: grabbing;
+}
+
 /* ---- Map ------------------------------------------------------------------ */
 .map-wrap {
   position: relative;

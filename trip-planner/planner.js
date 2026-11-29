@@ -249,8 +249,15 @@
     lineLayer.clearLayers();
     var pts = [];
     if (state.start) {
-      L.marker([state.start.lat, state.start.lon], { icon: pinIcon("S", true), keyboard: false })
-        .bindTooltip("Start: " + state.start.name)
+      // The start pin can be dragged to move the starting point.
+      L.marker([state.start.lat, state.start.lon], { icon: pinIcon("S", true), keyboard: false, draggable: true, autoPan: true, zIndexOffset: 500 })
+        .bindTooltip("Start: " + state.start.name + " · drag to move")
+        .on("dragstart", function () {
+          map.closePopup();
+        })
+        .on("dragend", function (e) {
+          moveStart(e.target.getLatLng());
+        })
         .addTo(markerLayer);
       pts.push([state.start.lat, state.start.lon]);
     }
@@ -620,9 +627,31 @@
       else map.setView([p.lat, p.lon], 9);
     }
   }
+  // Start pin dropped somewhere new: move now, name the spot once the reverse lookup answers.
+  function moveStart(ll) {
+    var lat = ll.lat;
+    var lon = ll.lng;
+    state.start = { name: "Dropped pin", sub: "", lat: lat, lon: lon };
+    commit();
+    if (state.view === "check") runCheck();
+    reverse(lat, lon)
+      .then(function (p) {
+        if (!state.start || state.start.lat !== lat || state.start.lon !== lon) return; // moved again since
+        var town = p.city || p.town || p.village || p.district || p.county;
+        state.start.name = town || p.name || "Dropped pin";
+        state.start.sub = [p.street && p.street !== state.start.name ? p.street : null, p.state].filter(Boolean).join(", ");
+        commit();
+        if (state.view === "check" && check.result && check.result.key === tripKey()) plan(check.result);
+        toast("Starting from " + state.start.name);
+      })
+      .catch(function () {
+        toast("Start moved");
+      });
+  }
   function renderStart() {
     var has = !!state.start;
     $("start-card").hidden = !has;
+    $("start-hint").hidden = !has;
     $("start-search").hidden = has;
     if (has) {
       $("start-name").textContent = state.start.name;

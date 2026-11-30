@@ -1376,6 +1376,196 @@ body.is-dragging * {
   color: var(--text-muted);
 }
 
+/* ---- Route check: editing a day, daily driving limit ---------------------- */
+.day__edit {
+  margin-left: 4px;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.day.is-editing {
+  cursor: default;
+  border-color: var(--accent);
+}
+.day-edit {
+  display: grid;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+.day-edit__stops {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.day-edit__stops li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 2px 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.8rem;
+}
+.day-edit__stops .icon-btn {
+  width: 22px;
+  height: 22px;
+}
+.day-edit__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.btn-sm {
+  width: auto;
+  height: 32px;
+  padding: 0 12px;
+  font-size: 0.82rem;
+}
+.window-pick em,
+.field__label em {
+  font-style: normal;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  opacity: 0.8;
+}
+.max-drive {
+  display: inline-flex;
+  gap: 4px;
+}
+.max-drive input,
+.max-drive select {
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.85rem;
+  color-scheme: light dark;
+}
+.max-drive input {
+  width: 86px;
+}
+
+/* ---- Logistics result lists: price, badges, sort, scroll ------------------ */
+.ideas__name {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.ideas__name .price {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--good);
+  white-space: nowrap;
+}
+.ideas__text .badge {
+  justify-self: start;
+  margin-top: 2px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 0.7rem;
+  font-style: normal;
+  font-weight: 700;
+}
+.ideas__list--scroll {
+  max-height: 170px; /* about three results, then scroll */
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding-left: 6px;
+  padding-right: 4px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+[data-theme="dark"] .ideas__list--scroll {
+  color-scheme: dark;
+}
+.sortbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+.sortbar span {
+  margin-right: auto;
+}
+.sortbar button {
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sortbar button.is-on {
+  border-color: var(--accent);
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.dot-pop {
+  display: grid;
+  gap: 4px;
+  font-size: 0.8rem;
+}
+.dot-pop b {
+  font-size: 0.9rem;
+}
+.dot-pop span {
+  color: var(--text-muted);
+}
+.dot-pop em {
+  font-style: normal;
+  color: var(--warn);
+  font-weight: 600;
+}
+.dot-pop .add-btn {
+  justify-self: start;
+  margin-top: 4px;
+}
+.extras {
+  display: grid;
+  gap: 8px;
+}
+.extras__title {
+  margin: 4px 0 0;
+  font-size: 0.85rem;
+}
+.extras__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.extras__list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.extras__name {
+  flex: 1;
+  width: auto;
+}
+.extras__amt {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
 /* ---- Map ------------------------------------------------------------------ */
 .map-wrap {
   position: relative;

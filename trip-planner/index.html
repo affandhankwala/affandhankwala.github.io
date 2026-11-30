@@ -156,6 +156,16 @@
                 <span>Plan each day within</span>
                 <select id="window-mode"></select>
               </label>
+              <div class="window-pick">
+                <label for="max-drive">Max driving per day <em>(optional)</em></label>
+                <span class="max-drive">
+                  <input id="max-drive" type="number" min="1" step="0.5" placeholder="No limit" inputmode="decimal" aria-label="Most driving in one day" />
+                  <select id="max-drive-unit" aria-label="Unit">
+                    <option value="hr">hours</option>
+                    <option value="mi">miles</option>
+                  </select>
+                </span>
+              </div>
               <section class="suggest" id="suggest" hidden aria-labelledby="h-suggest">
                 <h3 id="h-suggest">Ways to make it fit</h3>
                 <ul id="suggest-list"></ul>
@@ -195,8 +205,12 @@
                     <input id="car-mpg" type="number" min="5" max="150" class="input" inputmode="decimal" />
                   </label>
                   <label class="field">
-                    <span class="field__label">Gas $/gal</span>
-                    <input id="car-gas" type="number" min="0" step="0.1" class="input" inputmode="decimal" />
+                    <span class="field__label">Fuel</span>
+                    <select id="car-fuel" class="input">
+                      <option value="regular">Regular</option>
+                      <option value="premium">Premium</option>
+                      <option value="diesel">Diesel</option>
+                    </select>
                   </label>
                   <label class="field" id="car-rate-field">
                     <span class="field__label">Rental $/day</span>
@@ -227,8 +241,8 @@
                     <select id="lunch" class="input"></select>
                   </label>
                   <label class="field">
-                    <span class="field__label">Food $ per person/day</span>
-                    <input id="food-per-day" type="number" min="0" step="5" class="input" inputmode="numeric" />
+                    <span class="field__label">Food $ per person/day <em>(optional)</em></span>
+                    <input id="food-per-day" type="number" min="0" step="5" class="input" inputmode="numeric" placeholder="Auto" />
                   </label>
                 </div>
                 <ol class="plan-list" id="meals"></ol>
@@ -236,13 +250,12 @@
 
               <section class="block" aria-labelledby="h-budget">
                 <h2 class="block__title" id="h-budget">Budget</h2>
-                <div class="logi-grid">
-                  <label class="field">
-                    <span class="field__label">Fees &amp; tickets ($)</span>
-                    <input id="logi-fees" type="number" min="0" step="5" class="input" inputmode="numeric" />
-                  </label>
-                </div>
                 <div class="budget" id="budget"></div>
+                <div class="extras">
+                  <h3 class="extras__title">Other costs</h3>
+                  <ol class="extras__list" id="extras"></ol>
+                  <button type="button" class="link-btn" id="add-extra">+ Add a cost</button>
+                </div>
               </section>
             </div>
           </div>

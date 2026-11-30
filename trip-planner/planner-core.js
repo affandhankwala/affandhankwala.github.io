@@ -113,6 +113,7 @@
      leaveAt: optional {dayIndex: hour of day} - start that driving day at this time instead.
      freeAt:  optional [n, ...] - a free day sits after n driving days, pushing later days back a date.
      lunchMs: optional - reserve this long for lunch once the day passes 11:30 (skipped after 3 pm).
+     maxDriveMs / maxDriveM: optional - most driving allowed in one day, by time and/or distance.
      Returns { days: [...], legDay: [dayIndex per leg], daysUsed }. */
   function schedule(o) {
     var days = [];
@@ -150,6 +151,7 @@
         cursor: start.getTime(),
         items: [{ kind: "depart", at: start, name: departName || loc.name, enRoute: !!departName }],
         driveMs: 0,
+        distM: 0,
         visitMs: 0,
         // Time that stretches to fill the day: an overnight stay, or the first part of a long visit.
         // It can give way, so it doesn't make a day "full".
@@ -183,6 +185,18 @@
       day.items.push({ kind: "drive", at: new Date(day.cursor), dur: ms, dist: distM, to: dest.name, leg: curLeg, partial: partial });
       day.cursor += ms;
       day.driveMs += ms;
+      day.distM += distM || 0;
+    }
+    // How much of this leg today's driving limit still allows (ms). Infinity without a limit.
+    var maxMs = o.maxDriveMs || 0;
+    var maxM = o.maxDriveM || 0;
+    function roomFor(leg, fresh) {
+      var room = Infinity;
+      var usedMs = fresh ? 0 : day.driveMs;
+      var usedM = fresh ? 0 : day.distM;
+      if (maxMs) room = Math.min(room, maxMs - usedMs);
+      if (maxM && leg.dist > 0) room = Math.min(room, ((maxM - usedM) / leg.dist) * leg.dur * 1000);
+      return Math.max(0, room);
     }
 
     function addVisit(ms, dest, k, extra) {
@@ -228,20 +242,27 @@
       var prevGroup = k > 0 ? o.stops[k - 1].day || null : null;
       if (!isHome && busy() && group !== prevGroup) closeDay("near " + loc.name, null, loc);
 
-      // Not enough day left for the drive plus that much visit: sleep here, go in the morning.
-      if (busy() && driveMs + needToday > left()) closeDay("near " + loc.name, null, loc);
+      // Not enough day left for the drive plus that much visit, or today's driving limit is
+      // nearly used up and a fresh day would cover more of it: sleep here, go in the morning.
+      var fresh = roomFor(leg, true);
+      var minPart = Math.min(45 * MIN, fresh / 2);
+      var room = roomFor(leg);
+      if (busy() && (driveMs + needToday > left() || (driveMs > room && (driveMs <= fresh || room < minPart)))) closeDay("near " + loc.name, null, loc);
       legDay[k] = day.index;
 
-      // A drive longer than what's left of the day gets split across days.
+      // A drive longer than what's left of the day (or of the driving limit) gets split across days.
       var remaining = driveMs;
-      while (remaining > left() && guard++ < 200) {
+      function avail() {
+        return Math.min(left(), roomFor(leg));
+      }
+      while (remaining > avail() && guard++ < 200) {
         var midDrive = remaining < driveMs;
-        if (left() < 45 * MIN) {
+        if (avail() < minPart) {
           if (midDrive) closeDay("en route to " + dest.name, "on to " + dest.name, { name: dest.name, leg: k, frac: 1 - remaining / driveMs });
           else closeDay(busy() ? "near " + loc.name : null, null, loc);
           continue;
         }
-        var part = left();
+        var part = avail();
         addDrive(part, (leg.dist * part) / driveMs, dest, true);
         remaining -= part;
         closeDay("en route to " + dest.name, "on to " + dest.name, { name: dest.name, leg: k, frac: 1 - remaining / driveMs });
@@ -412,6 +433,8 @@
         mode: o.mode,
         leaveAt: o.leaveAt,
         lunchMs: o.lunchMs,
+        maxDriveMs: o.maxDriveMs,
+        maxDriveM: o.maxDriveM,
       });
       var over = plan.days.reduce(function (a, d) {
         return a + d.over;

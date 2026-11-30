@@ -159,13 +159,14 @@
               <div class="window-pick">
                 <label for="max-drive">Max driving per day <em>(optional)</em></label>
                 <span class="max-drive">
-                  <input id="max-drive" type="number" min="1" step="0.5" placeholder="No limit" inputmode="decimal" aria-label="Most driving in one day" />
+                  <input id="max-drive" type="number" min="0" max="24" step="0.5" placeholder="No limit" inputmode="decimal" aria-label="Most driving in one day" aria-describedby="max-drive-msg" />
                   <select id="max-drive-unit" aria-label="Unit">
                     <option value="hr">hours</option>
                     <option value="mi">miles</option>
                   </select>
                 </span>
               </div>
+              <p class="hint field-msg" id="max-drive-msg" role="status" hidden></p>
               <section class="suggest" id="suggest" hidden aria-labelledby="h-suggest">
                 <h3 id="h-suggest">Ways to make it fit</h3>
                 <ul id="suggest-list"></ul>
@@ -224,8 +225,8 @@
                 <h2 class="block__title" id="h-stay">Where you'll sleep</h2>
                 <div class="logi-grid">
                   <label class="field">
-                    <span class="field__label">Max per night ($)</span>
-                    <input id="stay-cap" type="number" min="0" step="10" class="input" inputmode="numeric" />
+                    <span class="field__label">Max per night ($) <em>(optional)</em></span>
+                    <input id="stay-cap" type="number" min="0" step="10" class="input" inputmode="numeric" placeholder="No limit" />
                   </label>
                 </div>
                 <div class="chips" id="stay-types" role="group" aria-label="Kinds of places to stay"></div>
@@ -248,14 +249,17 @@
                 <ol class="plan-list" id="meals"></ol>
               </section>
 
-              <section class="block" aria-labelledby="h-budget">
-                <h2 class="block__title" id="h-budget">Budget</h2>
-                <div class="budget" id="budget"></div>
+              <section class="block" aria-labelledby="h-extras">
+                <h2 class="block__title" id="h-extras">Other costs</h2>
                 <div class="extras">
-                  <h3 class="extras__title">Other costs</h3>
                   <ol class="extras__list" id="extras"></ol>
                   <button type="button" class="link-btn" id="add-extra">+ Add a cost</button>
                 </div>
+              </section>
+
+              <section class="block" aria-labelledby="h-budget">
+                <h2 class="block__title" id="h-budget">Budget</h2>
+                <div class="budget" id="budget"></div>
               </section>
             </div>
           </div>

@@ -107,7 +107,9 @@
 
   /* -------------------------------------------------------- scheduling */
   /* points: [{name, lat, lon}] - start, each stop, and (round trip) start again.
-     legs:   [{dur (seconds, buffered), dist (meters)}] - points.length - 1 of them.
+     legs:   [{dur (seconds, buffered), dist (meters), mode, car, noSplit}] - points.length - 1 of them.
+             car = false: not you driving (walk, bus, flight...), so it doesn't count against the
+             driving limit. noSplit: a bus, train or flight can't stop for the night part-way.
      stops:  [{name, minutes, nights, day}] in visiting order. nights > 0 = stay over, minutes ignored.
              day = a group id: stops sharing one get a day to themselves (e.g. planned on a free day).
      leaveAt: optional {dayIndex: hour of day} - start that driving day at this time instead.
@@ -150,8 +152,10 @@
         light: w.light,
         cursor: start.getTime(),
         items: [{ kind: "depart", at: start, name: departName || loc.name, enRoute: !!departName }],
-        driveMs: 0,
+        driveMs: 0, // all travel time, whatever the mode
         distM: 0,
+        carMs: 0, // just the driving, for the daily driving limit
+        carM: 0,
         visitMs: 0,
         // Time that stretches to fill the day: an overnight stay, or the first part of a long visit.
         // It can give way, so it doesn't make a day "full".
@@ -182,18 +186,24 @@
     }
     var curLeg = 0;
     function addDrive(ms, distM, dest, partial) {
-      day.items.push({ kind: "drive", at: new Date(day.cursor), dur: ms, dist: distM, to: dest.name, leg: curLeg, partial: partial });
+      var lg = o.legs[curLeg] || {};
+      day.items.push({ kind: "drive", at: new Date(day.cursor), dur: ms, dist: distM, to: dest.name, leg: curLeg, partial: partial, mode: lg.mode || "drive" });
       day.cursor += ms;
       day.driveMs += ms;
       day.distM += distM || 0;
+      if (lg.car !== false) {
+        day.carMs += ms;
+        day.carM += distM || 0;
+      }
     }
     // How much of this leg today's driving limit still allows (ms). Infinity without a limit.
     var maxMs = o.maxDriveMs || 0;
     var maxM = o.maxDriveM || 0;
     function roomFor(leg, fresh) {
       var room = Infinity;
-      var usedMs = fresh ? 0 : day.driveMs;
-      var usedM = fresh ? 0 : day.distM;
+      if (leg.car === false) return room;
+      var usedMs = fresh ? 0 : day.carMs;
+      var usedM = fresh ? 0 : day.carM;
       if (maxMs) room = Math.min(room, maxMs - usedMs);
       if (maxM && leg.dist > 0) room = Math.min(room, ((maxM - usedM) / leg.dist) * leg.dur * 1000);
       return Math.max(0, room);
@@ -255,7 +265,8 @@
       function avail() {
         return Math.min(left(), roomFor(leg));
       }
-      while (remaining > avail() && guard++ < 200) {
+      // A bus, train or flight goes in one piece, even if it runs late.
+      while (!leg.noSplit && remaining > avail() && guard++ < 200) {
         var midDrive = remaining < driveMs;
         if (avail() < minPart) {
           if (midDrive) closeDay("en route to " + dest.name, "on to " + dest.name, { name: dest.name, leg: k, frac: 1 - remaining / driveMs });

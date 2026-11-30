@@ -287,6 +287,7 @@
     return DAY_COLORS[i % DAY_COLORS.length];
   }
   var dayLines = [];
+  var dayDashes = []; // ferry and flight legs: dashed straight lines, styled with their day
   var highlightDay = null;
   function styleDayLines() {
     dayLines.forEach(function (line, i) {
@@ -294,19 +295,34 @@
       var dim = highlightDay != null && i !== highlightDay;
       line.setStyle({ opacity: dim ? 0.25 : 0.95, weight: highlightDay === i ? 7 : 5 });
     });
+    dayDashes.forEach(function (lines, i) {
+      (lines || []).forEach(function (line) {
+        var dim = highlightDay != null && i !== highlightDay;
+        line.setStyle({ opacity: dim ? 0.25 : 0.95, weight: highlightDay === i ? 5 : 3.5 });
+      });
+    });
     if (highlightDay != null && dayLines[highlightDay]) dayLines[highlightDay].bringToFront();
   }
   function drawRoute(res) {
     dayLines = [];
+    dayDashes = [];
     var byDay = {};
-    res.legGeoms.forEach(function (coords, k) {
+    var geoms = res.geoms || res.legGeoms;
+    geoms.forEach(function (coords, k) {
       var d = res.plan.legDay[k];
       if (d == null) return;
-      (byDay[d] = byDay[d] || []).push(
-        coords.map(function (c) {
-          return [c[1], c[0]];
-        })
-      );
+      var ll = coords.map(function (c) {
+        return [c[1], c[0]];
+      });
+      var leg = res.modeLegs && res.modeLegs[k];
+      if (leg && MODE[leg.mode].line) {
+        var dash = L.polyline(ll, { color: dayColor(+d), weight: 3.5, opacity: 0.95, dashArray: "2 9", lineCap: "round" })
+          .bindTooltip("Day " + (res.plan.days[+d].dayNum + 1) + " · " + MODE[leg.mode].label)
+          .addTo(lineLayer);
+        (dayDashes[+d] = dayDashes[+d] || []).push(dash);
+        return;
+      }
+      (byDay[d] = byDay[d] || []).push(ll);
     });
     Object.keys(byDay).forEach(function (d) {
       var segs = byDay[d];
@@ -316,8 +332,18 @@
         .addTo(lineLayer);
       dayLines[+d] = line;
     });
-    if (highlightDay != null && !dayLines[highlightDay]) highlightDay = null;
+    if (highlightDay != null && !dayLines[highlightDay] && !dayDashes[highlightDay]) highlightDay = null;
     styleDayLines();
+  }
+
+  // Everything drawn for one day: its road line plus any ferry or flight legs.
+  function dayBounds(i) {
+    var b = null;
+    [dayLines[i]].concat(dayDashes[i] || []).forEach(function (l) {
+      if (!l) return;
+      b = b ? b.extend(l.getBounds()) : L.latLngBounds(l.getBounds().getSouthWest(), l.getBounds().getNorthEast());
+    });
+    return b && b.isValid() ? b : null;
   }
 
   function fitAll() {
@@ -812,7 +838,7 @@
 
     var spotName = el("b", { text: "Finding this spot…" });
     var spotSub = el("span", { text: latlng.lat.toFixed(4) + ", " + latlng.lng.toFixed(4) });
-    var dayTarget = state.view === "check" && editDay != null ? editDayNum() : null;
+    var dayTarget = state.view === "check" ? (editDay != null ? editDayNum() : ideas.open ? freeDayNum() : null) : null;
     var spotBtn = el("button", { type: "button", class: "add-btn add-btn--solid", text: dayTarget ? "+ Add to Day " + dayTarget : "+ Add stop", disabled: "" });
     var list = el("ul", { class: "nh__list" });
     var radiusWrap = el("div", { class: "nh__radius", role: "group", "aria-label": "Search radius" });
@@ -923,12 +949,12 @@
   }
 
   map.on("click", function (e) {
-    if (state.view === "check" && editDay != null) {
+    if (state.view === "check" && (editDay != null || ideas.open)) {
       openNearHere(e.latlng);
       return;
     }
     if (state.view !== "stops") {
-      toast(state.view === "check" ? "Click Edit on a day to add places to it" : "Go back to Edit stops to add places");
+      toast(state.view === "check" ? "Click Edit on a day, or Plan it on a free day, to add places to it" : "Go back to Edit stops to add places");
       return;
     }
     openNearHere(e.latlng);
@@ -986,6 +1012,154 @@
   // Public OSRM servers (OpenStreetMap data, no key, CORS enabled). Second one is a fallback.
   var ROUTERS = ["https://routing.openstreetmap.de/routed-car", "https://router.project-osrm.org"];
   var check = { result: null, loading: false, error: null, req: 0, cache: {} };
+
+  /* ------------------------------------------------------ travel modes */
+  // How you get from one point to the next. Driving and walking/biking times come from OSRM;
+  // the rest are estimated from the drive (or the straight line, over water and in the air).
+  // Fares are rough typical prices, labeled as estimates. noSplit: can't stop part-way for the night.
+  var MODES = [
+    ["drive", "Drive", { verb: "Drive" }],
+    ["walk", "Walk", { verb: "Walk", car: false, osrm: "routed-foot", gmaps: "walking" }],
+    ["bike", "Bike", { verb: "Bike", car: false, osrm: "routed-bike", gmaps: "bicycling" }],
+    ["bus", "Bus", { verb: "Bus", car: false, noSplit: true, gmaps: "transit" }],
+    ["train", "Train", { verb: "Train", car: false, noSplit: true, gmaps: "transit" }],
+    ["rideshare", "Uber / Lyft", { verb: "Uber / Lyft", car: false, noSplit: true }],
+    ["taxi", "Taxi", { verb: "Taxi", car: false, noSplit: true }],
+    ["ferry", "Ferry (walk on)", { verb: "Ferry", car: false, noSplit: true, gmaps: "transit", line: true }],
+    ["carferry", "Ferry with car", { verb: "Car ferry", car: false, noSplit: true, line: true }],
+    ["flight", "Flight", { verb: "Fly", car: false, noSplit: true, line: true }],
+  ];
+  var MODE = {};
+  MODES.forEach(function (m) {
+    MODE[m[0]] = { id: m[0], label: m[1], verb: m[2].verb, car: m[2].car !== false, noSplit: !!m[2].noSplit, osrm: m[2].osrm, gmaps: m[2].gmaps, line: !!m[2].line };
+  });
+  var modeRoutes = {}; // "walk|lon,lat;lon,lat" -> {dur, dist, geom} | {pending} | {failed}
+
+  // Stable ids for each route point, so a leg's mode survives re-planning (not reordering).
+  function legKey(k) {
+    var ids = ["start"].concat(
+      state.stops.map(function (s) {
+        return s.id;
+      })
+    );
+    if (state.roundTrip) ids.push("start");
+    return ids[k] + ">" + ids[k + 1];
+  }
+  function modeOf(k) {
+    var m = (state.legModes || {})[legKey(k)];
+    return MODE[m] ? m : "drive";
+  }
+  function ensureModeRoute(mode, a, b) {
+    var key = mode + "|" + coordStr([a, b]);
+    if (modeRoutes[key]) return modeRoutes[key];
+    var entry = (modeRoutes[key] = { pending: true });
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () {
+      ctrl.abort();
+    }, 15000);
+    fetch("https://routing.openstreetmap.de/" + MODE[mode].osrm + "/route/v1/driving/" + coordStr([a, b]) + "?overview=full&geometries=geojson", { signal: ctrl.signal })
+      .then(function (r) {
+        clearTimeout(timer);
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      })
+      .then(function (d) {
+        if (d.code !== "Ok" || !d.routes || !d.routes[0]) throw new Error(d.code);
+        var rt = d.routes[0];
+        modeRoutes[key] = { dur: rt.duration, dist: rt.distance, geom: rt.geometry.coordinates };
+      })
+      .catch(function () {
+        modeRoutes[key] = { failed: true };
+      })
+      .then(function () {
+        if (check.result && check.result.plan && check.result.key === tripKey()) plan(check.result);
+      });
+    return entry;
+  }
+  // Each leg as the scheduler sees it, in its chosen mode.
+  function modeLegs(data) {
+    var pts = routePoints();
+    return data.legs.map(function (L, k) {
+      var mode = modeOf(k);
+      var M = MODE[mode];
+      var a = pts[k];
+      var b = pts[k + 1];
+      var air = haversineKm(a, b) * 1000; // meters, straight line
+      var out = { dur: L.dur, dist: L.dist, mode: mode, car: M.car, noSplit: M.noSplit, road: L.dist, roadDur: L.dur, estimated: mode !== "drive" };
+      if (M.osrm) {
+        var r = ensureModeRoute(mode, a, b);
+        if (r.dur != null) {
+          out.dur = r.dur;
+          out.dist = r.dist;
+          out.geom = r.geom;
+          out.estimated = false;
+        } else {
+          out.dur = L.dist / (mode === "walk" ? 1.3 : 4.2); // ~4.7 km/h walking, ~15 km/h biking
+          out.loading = !!r.pending;
+        }
+      } else if (mode === "bus") out.dur = L.dur * 1.35 + 20 * 60; // stops, transfers, waiting
+      else if (mode === "train") out.dur = L.dur + 45 * 60; // getting to and from stations
+      else if (mode === "rideshare" || mode === "taxi") out.dur = L.dur + 10 * 60; // waiting for the pickup
+      else if (mode === "ferry" || mode === "carferry") {
+        out.dist = air;
+        out.dur = air / (28 / 3.6) + (mode === "carferry" ? 55 : 40) * 60; // ~15 knots plus boarding
+      } else if (mode === "flight") {
+        out.dist = air;
+        out.dur = (air / 1000 / 750) * 3600 + 2.75 * 3600; // airports, security, boarding, getting out
+      }
+      out.fare = fareFor(out);
+      return out;
+    });
+  }
+  // Typical one-way price for the whole group, in dollars.
+  function fareFor(leg) {
+    var people = logi().travelers || 1;
+    var mi = leg.dist / 1609.344;
+    var roadMi = leg.road / 1609.344;
+    var min = leg.roadDur / 60;
+    var cars = Math.ceil(people / 4);
+    switch (leg.mode) {
+      case "bus":
+        return people * (roadMi < 25 ? 2.5 : Math.max(12, 0.13 * roadMi));
+      case "train":
+        return people * Math.max(15, 0.28 * roadMi);
+      case "rideshare":
+        return cars * Math.max(10, 5.5 + 1.2 * roadMi + 0.35 * min) * costLevel();
+      case "taxi":
+        return cars * Math.max(12, 3.5 + 2.8 * roadMi + 0.5 * min) * costLevel();
+      case "ferry":
+        return people * Math.max(9, 1.0 * mi);
+      case "carferry":
+        return Math.max(18, 2.2 * mi) + (people - 1) * Math.max(9, 1.0 * mi); // car and driver, then passengers
+      case "flight":
+        return people * Math.max(90, 50 + 0.14 * mi);
+    }
+    return 0;
+  }
+  // Line to draw for each leg: the road for driving and road-like modes, a straight line over water and air.
+  function legGeometry(data, legs) {
+    var pts = routePoints();
+    return data.legGeoms.map(function (g, k) {
+      var leg = legs[k];
+      if (leg && leg.geom) return leg.geom;
+      if (leg && MODE[leg.mode].line) return [[pts[k].lon, pts[k].lat], [pts[k + 1].lon, pts[k + 1].lat]];
+      return g;
+    });
+  }
+  function directionsLink(k, mode) {
+    var pts = routePoints();
+    var a = pts[k];
+    var b = pts[k + 1];
+    if (mode === "flight") return "https://www.google.com/travel/flights?q=" + encodeURIComponent("Flights from " + a.name + " to " + b.name);
+    return "https://www.google.com/maps/dir/?api=1&origin=" + a.lat.toFixed(5) + "," + a.lon.toFixed(5) + "&destination=" + b.lat.toFixed(5) + "," + b.lon.toFixed(5) + "&travelmode=" + (MODE[mode].gmaps || "driving");
+  }
+  function setMode(k, mode) {
+    state.legModes = state.legModes || {};
+    if (mode === "drive") delete state.legModes[legKey(k)];
+    else state.legModes[legKey(k)] = mode;
+    save();
+    if (check.result) plan(check.result);
+  }
 
   function routePoints() {
     var pts = [{ name: state.start.name, lat: state.start.lat, lon: state.start.lon }];
@@ -1121,7 +1295,7 @@
     var m = state.maxDrive || {};
     var v = parseFloat(m.value);
     if (!(v > 0)) return { ms: 0, m: 0 };
-    return m.unit === "mi" ? { ms: 0, m: Math.max(30, v) * 1609.344 } : { ms: Math.max(1, v) * 3600000, m: 0 };
+    return m.unit === "mi" ? { ms: 0, m: v * 1609.344 } : { ms: Math.min(24, v) * 3600000, m: 0 };
   }
   // Where the spare days sit: each n means "after n driving days". Unplaced ones go at the end.
   function normFree(used, stored) {
@@ -1138,9 +1312,11 @@
 
   function plan(data) {
     var startDate = parseISO(state.startDate);
+    data.modeLegs = modeLegs(data);
+    data.geoms = legGeometry(data, data.modeLegs);
     var opts = {
       points: routePoints(),
-      legs: data.legs,
+      legs: data.modeLegs,
       stops: state.stops,
       roundTrip: state.roundTrip,
       startDate: startDate,
@@ -1158,6 +1334,19 @@
       opts.freeAt = data.free;
       data.plan = TripCore.schedule(opts);
       data.free = normFree(data.plan.daysUsed, data.free);
+    }
+    // A free day that just got its first stop opens for editing, so more places land on it.
+    if (pendingGroup) {
+      data.plan.days.forEach(function (d) {
+        d.items.forEach(function (it) {
+          if (pendingGroup && it.kind === "visit" && state.stops[it.stop] && state.stops[it.stop].day === pendingGroup) {
+            editDay = d.index;
+            highlightDay = d.index;
+            pendingGroup = null;
+          }
+        });
+      });
+      pendingGroup = null;
     }
     var minutes = state.stops.map(function (s) {
       return s.minutes;
@@ -1278,9 +1467,13 @@
     // Totals
     var driveMs = 0;
     var dist = 0;
-    data.legs.forEach(function (l) {
+    var fares = 0;
+    var allDrive = true;
+    data.modeLegs.forEach(function (l) {
       driveMs += l.dur * 1000;
       dist += l.dist;
+      fares += l.fare || 0;
+      if (l.mode !== "drive") allDrive = false;
     });
     // Actual time at stops as scheduled, so an overnight stay counts the afternoon spent there.
     var visitMs = p.days.reduce(function (a, d) {
@@ -1288,7 +1481,9 @@
     }, 0);
     var t = $("totals");
     t.innerHTML = "";
-    [["Driving", fmtDur(driveMs)], ["Distance", fmtMi(dist)], ["At stops", fmtDur(visitMs)]].forEach(function (x) {
+    var tot = [[allDrive ? "Driving" : "Travel", fmtDur(driveMs)], ["Distance", fmtMi(dist)], ["At stops", fmtDur(visitMs)]];
+    if (fares) tot.push(["Fares", "~" + money(fares)]);
+    tot.forEach(function (x) {
       t.appendChild(el("div", null, [el("dt", { text: x[0] }), el("dd", { text: x[1] })]));
     });
 
@@ -1381,12 +1576,13 @@
     editBtn.addEventListener("click", function (e) {
       e.stopPropagation();
       editDay = editing ? null : d.index;
+      ideas.open = null;
       map.closePopup();
       renderCheck();
       if (!editing) {
         highlightDay = d.index;
         styleDayLines();
-        if (dayLines[d.index]) map.fitBounds(dayLines[d.index].getBounds(), { padding: [50, 50], maxZoom: 12 });
+        if (dayBounds(d.index)) map.fitBounds(dayBounds(d.index), { padding: [50, 50], maxZoom: 12 });
         var inp = document.querySelector(".day-edit input");
         if (inp) inp.focus();
       }
@@ -1424,9 +1620,7 @@
           what.appendChild(reset);
         }
       } else if (it.kind === "drive") {
-        rows.appendChild(
-          el("li", { class: "row row--drive" }, [el("span", { class: "t" }), el("span", { text: "Drive " + fmtDur(it.dur) + " · " + fmtMi(it.dist) + (it.partial ? " (part of the drive)" : "") })])
-        );
+        rows.appendChild(driveRow(d, it));
       } else if (it.kind === "visit") {
         var note = fmtDur(it.dur);
         var label = it.name;
@@ -1462,8 +1656,8 @@
       kids
     );
     function focusDay() {
-      var line = dayLines[d.index];
-      if (!line) return;
+      var bounds = dayBounds(d.index);
+      if (!bounds) return;
       // Round trips reuse roads, so later days can hide earlier ones. Bring this day forward.
       var on = highlightDay !== d.index;
       highlightDay = on ? d.index : null;
@@ -1476,7 +1670,7 @@
         li.setAttribute("aria-pressed", "true");
       }
       styleDayLines();
-      if (on) map.fitBounds(line.getBounds(), { padding: [50, 50], maxZoom: 12 });
+      if (on) map.fitBounds(bounds, { padding: [50, 50], maxZoom: 12 });
     }
     li.addEventListener("click", focusDay);
     li.addEventListener("keydown", function (e) {
@@ -1488,8 +1682,69 @@
     return li;
   }
 
+  // A travel row: the leg's mode (picked on its first part), time, distance, fare and notes.
+  function driveRow(d, it) {
+    var data = check.result;
+    var leg = (data.modeLegs || [])[it.leg] || { mode: "drive" };
+    var M = MODE[it.mode || leg.mode] || MODE.drive;
+    var first = !d.items.some(function (x) {
+      return x.kind === "drive" && x.leg === it.leg && x !== it && x.at < it.at;
+    }) && !(it.partial && data.plan.days.some(function (o) {
+      return o.index < d.index && o.items.some(function (x) {
+        return x.kind === "drive" && x.leg === it.leg;
+      });
+    }));
+    var body = el("span", { class: "travel" });
+    if (first) {
+      var sel = el("select", { class: "mode-pick", "aria-label": "How you get to " + it.to, title: "How you get to " + it.to });
+      MODES.forEach(function (m) {
+        sel.appendChild(el("option", { value: m[0], text: m[1] }));
+      });
+      sel.value = M.id;
+      ["click", "keydown", "pointerdown"].forEach(function (ev) {
+        sel.addEventListener(ev, function (e) {
+          e.stopPropagation();
+        });
+      });
+      sel.addEventListener("change", function () {
+        setMode(it.leg, sel.value);
+      });
+      body.appendChild(sel);
+    } else body.appendChild(el("span", { class: "travel__verb", text: M.verb }));
+    var bits = [fmtDur(it.dur), fmtMi(it.dist)];
+    if (first && leg.fare) bits.push("~" + money(leg.fare));
+    body.appendChild(el("span", { text: (first && leg.estimated ? "~" : "") + bits.join(" · ") + (it.partial ? " (part of the way)" : "") }));
+    var note = null;
+    var mi = leg.dist / 1609.344;
+    if (first) {
+      if (leg.loading) note = "Working out the " + M.verb.toLowerCase() + " route…";
+      else if (M.id === "flight" && mi < 150) note = "Short for a flight: getting through airports usually takes longer than driving.";
+      else if (M.id === "walk" && mi > 20) note = "That's a long walk: about " + fmtDur(leg.dur * 1000) + " on foot.";
+      else if (M.id === "bike" && mi > 80) note = "A big ride: about " + fmtDur(leg.dur * 1000) + " in the saddle.";
+      else if (M.id === "bus" || M.id === "train") note = "Estimate. Check that a " + M.verb.toLowerCase() + " runs here and when.";
+      else if (M.id === "ferry" || M.id === "carferry") note = "Estimate from a straight crossing. Check the ferry schedule.";
+      else if (M.id === "rideshare" || M.id === "taxi") note = "Estimated fare" + (Math.ceil((logi().travelers || 1) / 4) > 1 ? " for " + Math.ceil((logi().travelers || 1) / 4) + " cars" : "") + "; surge pricing can change it.";
+      else if (M.id === "flight") note = "Includes ~2¾ hr for getting to the airport, security and boarding. Fare is a rough economy estimate.";
+    }
+    var kids = [el("span", { class: "t" }), el("span", { class: "travel-wrap" }, [body])];
+    if (note || (first && M.id !== "drive" && !M.osrm)) {
+      var line = el("span", { class: "travel__note" }, [note || ""]);
+      if (first && M.id !== "drive" && M.id !== "rideshare" && M.id !== "taxi" && M.id !== "carferry") {
+        var a = el("a", { href: directionsLink(it.leg, M.id), target: "_blank", rel: "noopener", text: M.id === "flight" ? "Find flights ↗" : M.osrm ? "Directions ↗" : "Schedules ↗" });
+        a.addEventListener("click", function (e) {
+          e.stopPropagation();
+        });
+        line.appendChild(document.createTextNode(" "));
+        line.appendChild(a);
+      }
+      kids[1].appendChild(line);
+    }
+    return el("li", { class: "row row--drive row--" + M.id }, kids);
+  }
+
   /* ------------------------------------------------------ editing a day */
   var editDay = null; // driving-day index being edited on the route check
+  var pendingGroup = null; // a free day just got its first stop: open that day for editing once planned
   function editDayNum() {
     var d = check.result && check.result.plan && check.result.plan.days[editDay];
     return d ? d.dayNum + 1 : editDay + 1;
@@ -1504,7 +1759,129 @@
   }
   function addPlace(p) {
     if (state.view === "check" && editDay != null) return addToDay(p, editDay);
+    if (state.view === "check" && ideas.open) return addToFree(p, ideas.open.j);
     return addStop(p, { keepView: true });
+  }
+  // The calendar number (1-based) of the free day being planned.
+  function freeDayNum() {
+    var data = check.result;
+    var j = ideas.open && ideas.open.j;
+    if (!data || !data.free || j == null || data.free[j] == null) return null;
+    return data.free[j] + j + 1;
+  }
+  // Plan a free day: the place becomes a stop with a day of its own, the free day is used up,
+  // and the new day opens for editing so more places can join it.
+  function addToFree(p, j) {
+    var data = check.result;
+    if (check.loading || !data || !data.plan || data.key !== tripKey() || !data.free || data.free[j] == null) {
+      toast("One moment, still re-planning…");
+      return false;
+    }
+    var place = freePlace(data, data.free[j]);
+    var stop = {};
+    Object.keys(p).forEach(function (k) {
+      stop[k] = p[k];
+    });
+    stop.day = "free-" + uid();
+    var at = data.free.slice();
+    var pos = at.splice(j, 1)[0];
+    var before = state.freeAt;
+    // Later free days move past the new driving day.
+    state.freeAt = at.map(function (n) {
+      return n > pos ? n + 1 : n;
+    });
+    ideas.open = null;
+    if (!addStop(stop, { keepView: true, at: place.insert })) {
+      state.freeAt = before;
+      return false;
+    }
+    pendingGroup = stop.day;
+    runCheck();
+    return true;
+  }
+
+  // Take a driving day's own stops off the trip. Stops that carry on into another day stay;
+  // a two-night stay loses one night. Returns the names removed (null if nothing could go,
+  // {all: true} if it would take every stop, which leaves no trip to plan).
+  function clearDay(d) {
+    var data = check.result;
+    var ks = dayStops(d);
+    if (!ks.length) return null;
+    var keep = state.stops.filter(function (s, k) {
+      return ks.indexOf(k) < 0 || s.nights > 1;
+    });
+    if (!keep.length) return { all: true, removed: [], trimmed: [] };
+    var drop = {};
+    var removed = [];
+    var trimmed = [];
+    ks.forEach(function (k) {
+      var st = state.stops[k];
+      var elsewhere = data.plan.days.some(function (o) {
+        return o !== d && dayStops(o).indexOf(k) >= 0;
+      });
+      if (st.nights > 1) {
+        st.dur = "n" + (st.nights - 1);
+        applyDur(st);
+        trimmed.push(st.name);
+      } else if (!elsewhere || !st.nights) {
+        drop[st.id] = true;
+        removed.push(st.name);
+      }
+    });
+    state.stops = state.stops.filter(function (s) {
+      return !drop[s.id];
+    });
+    // Per-day leave times follow their days down by one.
+    var leave = {};
+    Object.keys(state.leaveAt || {}).forEach(function (key) {
+      var n = +key;
+      if (n < d.index) leave[n] = state.leaveAt[key];
+      else if (n > d.index) leave[n - 1] = state.leaveAt[key];
+    });
+    state.leaveAt = leave;
+    return { removed: removed, trimmed: trimmed };
+  }
+  function clearedText(r) {
+    var bits = [];
+    if (r.removed.length) bits.push("removed " + r.removed.join(", "));
+    if (r.trimmed.length) bits.push("one night fewer at " + r.trimmed.join(", "));
+    return bits.length ? " (" + bits.join("; ") + ")" : "";
+  }
+  function cardCount(data) {
+    return data.plan.daysUsed + (data.free || []).length;
+  }
+
+  // Delete a driving day: its stops go and the trip is a day shorter.
+  function deleteDay(d) {
+    var data = check.result;
+    var label = "Day " + (d.dayNum + 1);
+    var cards = cardCount(data);
+    var r = clearDay(d);
+    if (!r || r.all) {
+      toast(r ? label + " has every stop on the trip, so deleting it leaves nothing to plan." : label + " is all travel. Remove a stop on another day to shorten the trip.");
+      return;
+    }
+    state.freeAt = (data.free || []).map(function (n) {
+      return n > d.index ? n - 1 : n;
+    });
+    state.days = Math.max(1, Math.min(state.days, cards - 1));
+    editDay = null;
+    map.closePopup();
+    commit();
+    runCheck();
+    toast("Deleted " + label + clearedText(r));
+  }
+  // Delete a free day: the trip is a day shorter.
+  function deleteFree(data, j) {
+    var free = data.free.slice();
+    free.splice(j, 1);
+    state.freeAt = free;
+    state.days = Math.max(1, Math.min(state.days, cardCount(data) - 1));
+    ideas.open = null;
+    map.closePopup();
+    commit();
+    plan(check.result);
+    toast("Free day deleted. The trip is " + plural(state.days, "day") + " now.");
   }
   // Put a new stop on a given day: before that day's overnight stay, otherwise after its last stop.
   // The day's stops share a group so the scheduler keeps them together on one day.
@@ -1546,26 +1923,38 @@
     if (ok) runCheck();
     return ok;
   }
-  // Free up a day without losing anything: a spare day moves here (or the trip gets one more day),
-  // and this day's plan slides to the next day.
+  // Free up a day without changing the trip's length. With a spare day, it moves here and this
+  // day's plan slides to the next day. Without one, this day's own stops come off the trip.
   function makeFree(d) {
     var data = check.result;
     var free = (data.free || []).slice();
-    if (free.length) free.pop();
-    else {
-      if (state.days >= MAX_DAYS) {
-        toast("Trips can be up to " + MAX_DAYS + " days");
-        return;
-      }
-      state.days += 1;
-    }
-    free.push(d.index);
-    state.freeAt = free.sort(numeric);
+    var label = "Day " + (d.dayNum + 1);
     editDay = null;
     map.closePopup();
+    if (free.length) {
+      free.pop();
+      free.push(d.index);
+      state.freeAt = free.sort(numeric);
+      commit();
+      plan(check.result);
+      toast(label + " is free now. Its plan moved to the next day.");
+      return;
+    }
+    var r = clearDay(d);
+    if (!r || r.all) {
+      toast(r ? label + " has every stop on the trip. Add a day instead, or move stops to other days." : label + " is all travel, so it can't be a free day.");
+      renderCheck();
+      return;
+    }
+    state.freeAt = free
+      .map(function (n) {
+        return n > d.index ? n - 1 : n;
+      })
+      .concat([d.index])
+      .sort(numeric);
     commit();
-    plan(check.result);
-    toast("Day " + (d.dayNum + 1) + " is free now. Its plan moved to the next day.");
+    runCheck();
+    toast(label + " is free now" + clearedText(r) + ".");
   }
   function dayEditPanel(d) {
     var panel = el("div", { class: "day-edit" });
@@ -1609,9 +1998,27 @@
       });
       panel.appendChild(chips);
     }
+    var spare = (check.result.free || []).length > 0;
     var freeBtn = el("button", { type: "button", class: "btn-secondary btn-sm", text: "Make " + label + " a free day" });
+    freeBtn.title = spare ? "A spare day moves here; this day's plan moves to the next day." : "Takes this day's stops off the trip. The trip stays " + plural(state.days, "day") + ".";
+    freeBtn.disabled = !ks.length && !spare;
     freeBtn.addEventListener("click", function () {
       makeFree(d);
+    });
+    var delBtn = el("button", { type: "button", class: "btn-secondary btn-sm btn-danger", text: "Delete " + label });
+    delBtn.title = ks.length ? "Takes this day's stops off the trip and makes the trip a day shorter." : "This day is all travel. Remove a stop on another day to shorten the trip.";
+    delBtn.disabled = !ks.length;
+    delBtn.addEventListener("click", function () {
+      if (delBtn.dataset.confirm !== "1") {
+        delBtn.dataset.confirm = "1";
+        delBtn.textContent = "Click again to delete";
+        setTimeout(function () {
+          delBtn.dataset.confirm = "";
+          delBtn.textContent = "Delete " + label;
+        }, 3000);
+        return;
+      }
+      deleteDay(d);
     });
     var done = el("button", { type: "button", class: "link-btn", text: "Done" });
     done.addEventListener("click", function () {
@@ -1619,7 +2026,17 @@
       map.closePopup();
       renderCheck();
     });
-    panel.appendChild(el("div", { class: "day-edit__actions" }, [freeBtn, done]));
+    panel.appendChild(el("div", { class: "day-edit__actions" }, [el("span", { class: "day-edit__btns" }, [freeBtn, delBtn]), done]));
+    panel.appendChild(
+      el("p", {
+        class: "hint",
+        text: spare
+          ? "Free day: a spare day moves here and this plan shifts a day later. Delete: its stops come off and the trip gets a day shorter."
+          : ks.length
+          ? "Free day: its stops come off, the trip stays " + plural(state.days, "day") + ". Delete: its stops come off and the trip gets a day shorter."
+          : "This day is all travel, so it can't be cleared. Remove a stop on another day instead.",
+      })
+    );
     return panel;
   }
 
@@ -1661,7 +2078,7 @@
     var p = data.plan;
     var used = p.daysUsed;
     var start = { name: state.start.name, lat: state.start.lat, lon: state.start.lon };
-    var geoms = data.legGeoms || [];
+    var geoms = data.geoms || data.legGeoms || [];
     if (pos === 0) {
       return { label: "before you leave", near: start.name, where: "home", center: start, route: geoms[0], routeWord: "on the way out", insert: 0 };
     }
@@ -1757,11 +2174,16 @@
     var planBtn = el("button", { type: "button", class: "link-btn plan-it", text: isOpen ? "Hide ideas" : "Plan it", "aria-expanded": isOpen ? "true" : "false" });
     planBtn.addEventListener("click", function () {
       ideas.open = isOpen ? null : { pos: pos, j: j };
+      editDay = null;
+      map.closePopup();
       renderCheck();
+    });
+    var del = iconBtn(ICON_X, "Delete this free day (the trip gets a day shorter)", function () {
+      deleteFree(data, j);
     });
     var line = el("div", { class: "free__line" }, [
       el("span", { class: "free__where", text: cap(place.label) }),
-      el("span", { class: "free__actions" }, [planBtn, earlier, later]),
+      el("span", { class: "free__actions" }, [planBtn, earlier, later, del]),
     ]);
     var kids = [head, line];
     if (isOpen) kids.push(ideaPanel(data, j, place));
@@ -2079,7 +2501,7 @@
     }
     var items = entry.items || [];
     if (!items.length) {
-      box.appendChild(el("p", { class: "ideas__msg", text: "No well-known spots listed near " + place.near + "." }));
+      box.appendChild(el("p", { class: "ideas__msg", text: "No well-known spots listed near " + place.near + ". Click the map to add your own." }));
       return box;
     }
     var list = el("ul", { class: "ideas__list" });
@@ -2089,15 +2511,7 @@
       add.disabled = already;
       add.addEventListener("click", function () {
         // It takes this free day: its own day, rather than being squeezed into a neighbouring one.
-        var stop = { name: it.title.replace(/\s\(.*\)$/, ""), sub: it.kind + " · near " + place.near, lat: it.lat, lon: it.lon, type: it.type, day: "free-" + uid() };
-        // This free day gets used: drop it, and nudge later free days past the new driving day.
-        var at = data.free.slice();
-        var pos = at.splice(j, 1)[0];
-        state.freeAt = at.map(function (n) {
-          return n > pos ? n + 1 : n;
-        });
-        ideas.open = null;
-        if (addStop(stop, { keepView: true, at: place.insert })) runCheck();
+        addToFree({ name: it.title.replace(/\s\(.*\)$/, ""), sub: it.kind + " · near " + place.near, lat: it.lat, lon: it.lon, type: it.type }, j);
       });
       var where = it.onRoute ? place.routeWord : it.km < 0.5 ? "in " + place.near : fmtDist(it.km) + " from " + place.near;
       var thumb = it.thumb ? el("img", { class: "ideas__img", src: it.thumb, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }) : el("span", { class: "ideas__img ideas__img--none", "aria-hidden": "true" });
@@ -2114,7 +2528,7 @@
       list.appendChild(li);
     });
     box.appendChild(list);
-    box.appendChild(el("p", { class: "ideas__note", text: "Most-read Wikipedia articles nearby. Adding one makes it a stop and re-plans the trip." }));
+    box.appendChild(el("p", { class: "ideas__note", text: "Most-read Wikipedia articles nearby. Or click anywhere on the map to add your own spot to this day. Adding one makes it a stop and re-plans the trip." }));
     return box;
   }
 
@@ -2142,7 +2556,7 @@
     if (!l.travelers) l.travelers = 2;
     if (!l.car) l.car = { mode: "own", mpg: 30, fuel: "regular", rate: 65 };
     if (!l.car.fuel) l.car.fuel = "regular";
-    if (!l.stay) l.stay = { cap: 150, types: { hotel: true, motel: true, guest_house: true, rental: true }, picks: {} };
+    if (!l.stay) l.stay = { cap: null, types: { hotel: true, motel: true, guest_house: true, rental: true }, picks: {} };
     if (!l.food) l.food = { diet: {}, perDay: null, lunch: 0, picks: {} };
     if (!l.v2) {
       // v1 filled in $40/person/day by default; it's optional now, estimated from meals when empty.
@@ -2152,10 +2566,15 @@
       delete l.fees;
       l.v2 = true;
     }
+    if (!l.v3) {
+      // v2 filled in a $150 nightly cap by default; it's optional now.
+      if (l.stay.cap === 150 || l.stay.cap === 0) l.stay.cap = null;
+      l.v3 = true;
+    }
     if (!l.extras) l.extras = [];
     return l;
   }
-  var logiUI = { open: null, cache: {}, results: [], dots: [], sort: { stay: "near", food: "near" } };
+  var logiUI = { open: null, cache: {}, results: [], dots: [], sort: { stay: "cheap", food: "near" } };
 
   /* Typical prices. There's no free source of live rates or reviews, so these are rough,
      labeled estimates: by kind of place, a few chain names, and the start state's cost level. */
@@ -2238,7 +2657,7 @@
   function nightPlace(data, night) {
     if (!night) return null;
     if (night.leg != null) {
-      var pt = pointAlong((data.legGeoms || [])[night.leg], night.frac);
+      var pt = pointAlong((data.geoms || data.legGeoms || [])[night.leg], night.frac);
       if (!pt) return null;
       return { name: night.name, label: "on the way to " + night.name, lat: pt.lat, lon: pt.lon };
     }
@@ -2295,6 +2714,13 @@
   function mealsOf(data) {
     var used = data.plan.daysUsed;
     var days = [];
+    // Which stay each night belongs to, so breakfast and dinner know their hotel.
+    var stayOfNight = {};
+    staysOf(data).forEach(function (st) {
+      st.nights.forEach(function (n) {
+        stayOfNight[n.num] = st.key;
+      });
+    });
     var prev = null; // where last night was spent (null = home)
     calendar(data).forEach(function (c) {
       var slots = [];
@@ -2315,6 +2741,9 @@
       }
       slots.forEach(function (sl) {
         sl.key = c.num + "-" + sl.meal.toLowerCase();
+        // Breakfast: last night's bed. Dinner (and a free day's lunch): tonight's. A driving day's lunch: none.
+        var night = sl.meal === "Breakfast" ? c.num - 1 : sl.meal === "Dinner" || c.type === "free" ? c.num : null;
+        sl.stayKey = night != null ? stayOfNight[night] || null : null;
       });
       if (slots.length) days.push({ label: label, slots: slots });
     });
@@ -2503,23 +2932,90 @@
     });
   }
 
-  function tripMiles(data) {
+  // Miles you drive on the route itself (walking, transit and flights don't burn your fuel).
+  function routeMiles(data) {
     return (
-      data.legs.reduce(function (a, l) {
-        return a + l.dist;
+      (data.modeLegs || data.legs).reduce(function (a, l) {
+        return a + (l.car === false ? 0 : l.dist);
       }, 0) / 1609.344
     );
   }
   function tripDayCount(data) {
     return data.plan.daysUsed + (data.free || []).length;
   }
+
+  // Road distance between two spots, from OSRM once fetched; until then straight line x 1.3.
+  var roadCache = {};
+  function roadMeters(a, b) {
+    var key = coordStr([a, b]);
+    var c = roadCache[key];
+    if (c && c.m != null) return c.m;
+    if (!c) {
+      roadCache[key] = { pending: true };
+      osrm("/route/v1/driving/" + key + "?overview=false")
+        .then(function (d) {
+          roadCache[key] = { m: d.routes[0].distance };
+        })
+        .catch(function () {
+          roadCache[key] = { failed: true };
+        })
+        .then(function () {
+          renderLogistics();
+        });
+    }
+    return haversineKm(a, b) * 1000 * 1.3;
+  }
+  // Driving off the route: to the hotel and back out each stay, and to each meal and back
+  // (from the hotel when breakfast or dinner is near one).
+  function sideTrips(data) {
+    var l = logi();
+    var m = 0;
+    var hotels = 0;
+    var meals = 0;
+    staysOf(data).forEach(function (st) {
+      var pk = l.stay.picks[st.key];
+      if (!pk) return;
+      m += 2 * roadMeters(st.place, pk);
+      hotels++;
+    });
+    mealsOf(data).forEach(function (dd) {
+      dd.slots.forEach(function (sl) {
+        var pk = l.food.picks[sl.key];
+        if (!pk || haversineKm(pk, sl.place) > 30) return;
+        var from = (sl.stayKey && l.stay.picks[sl.stayKey]) || sl.place;
+        m += 2 * roadMeters(from, pk);
+        meals++;
+      });
+    });
+    return { miles: m / 1609.344, hotels: hotels, meals: meals };
+  }
   function carCosts(data) {
     var c = logi().car;
-    var miles = tripMiles(data);
+    var route = routeMiles(data);
+    var side = sideTrips(data);
+    var miles = route + side.miles;
     var gal = miles / (c.mpg || 30);
     var days = tripDayCount(data);
     var price = fuelPrice();
-    return { miles: miles, gal: gal, price: price, fuel: gal * price, days: days, rental: c.mode === "rental" ? (c.rate || 0) * days : 0 };
+    return { miles: miles, route: route, side: side, gal: gal, price: price, fuel: gal * price, days: days, rental: c.mode === "rental" ? (c.rate || 0) * days : 0 };
+  }
+  // Tickets and rides on legs that aren't driving, grouped by mode.
+  function fareCosts(data) {
+    var total = 0;
+    var by = {};
+    (data.modeLegs || []).forEach(function (l) {
+      if (!l.fare) return;
+      total += l.fare;
+      by[l.mode] = (by[l.mode] || 0) + 1;
+    });
+    var note = MODES.filter(function (m) {
+      return by[m[0]];
+    })
+      .map(function (m) {
+        return by[m[0]] + " × " + m[1].toLowerCase();
+      })
+      .join(" · ");
+    return { total: total, note: note };
   }
 
   function renderCar(data) {
@@ -2528,6 +3024,18 @@
     var out = $("car-out");
     out.innerHTML = "";
     out.appendChild(el("span", null, [el("b", { text: Math.round(cost.miles) + " mi" }), " · about " + cost.gal.toFixed(1) + " gal · ", el("b", { text: money(cost.fuel) }), " in fuel"]));
+    var sideBits = [];
+    if (cost.side.hotels) sideBits.push(plural(cost.side.hotels, "hotel"));
+    if (cost.side.meals) sideBits.push(plural(cost.side.meals, "meal"));
+    out.appendChild(
+      el("span", {
+        class: "muted",
+        text:
+          Math.round(cost.route) + " mi on the route" +
+          (sideBits.length ? " + " + Math.round(cost.side.miles) + " mi to and from your " + sideBits.join(" and ") + " (there and back)" : ". Choosing hotels and food adds the drive to them") +
+          ".",
+      })
+    );
     var st = startState();
     out.appendChild(el("span", { class: "muted", text: FUEL_NAME[c.fuel || "regular"] + " runs about $" + cost.price.toFixed(2) + "/gal" + (st ? " in " + st : " (US average)") + ". An estimate; prices change." }));
     if (c.mode === "rental") {
@@ -2542,11 +3050,15 @@
     }
     var pts = routePoints();
     var longest = 0;
-    var li = 0;
-    data.legs.forEach(function (l, i) {
-      if (l.dist > data.legs[li].dist) li = i;
-      longest = Math.max(longest, l.dist);
+    var li = -1;
+    (data.modeLegs || data.legs).forEach(function (l, i) {
+      if (l.car === false) return;
+      if (l.dist > longest) {
+        li = i;
+        longest = l.dist;
+      }
     });
+    if (li < 0) return;
     out.appendChild(
       el("span", { class: "muted" }, [
         "Longest drive: " + fmtMi(longest) + " (" + pts[li].name + " → " + pts[li + 1].name + ")." +
@@ -2625,11 +3137,21 @@
   function pickFrom(it) {
     return { name: it.name, kind: it.kind, value: it.value, address: it.address, city: it.city, lat: it.lat, lon: it.lon, osm: it.osm };
   }
-  // Closest / Cheapest toggle above a result list.
-  function sortBar(kind, n) {
+  // Sort toggle above a result list. options: [[id, label]]; one option just says how it's sorted.
+  function sortMode(kind, options) {
+    var cur = logiUI.sort[kind];
+    return options.some(function (o) {
+      return o[0] === cur;
+    })
+      ? cur
+      : options[0][0];
+  }
+  function sortBar(kind, n, options) {
+    var cur = sortMode(kind, options);
+    if (options.length === 1) return el("div", { class: "sortbar" }, [el("span", { text: n + " found · " + options[0][1].toLowerCase() + " first" })]);
     var bar = el("div", { class: "sortbar" }, [el("span", { text: n + " found · sort by" })]);
-    [["near", "Closest"], ["cheap", "Cheapest"]].forEach(function (o) {
-      var on = logiUI.sort[kind] === o[0];
+    options.forEach(function (o) {
+      var on = cur === o[0];
       var b = el("button", { type: "button", class: on ? "is-on" : "", "aria-pressed": on ? "true" : "false", text: o[1] });
       b.addEventListener("click", function () {
         logiUI.sort[kind] = o[0];
@@ -2639,14 +3161,16 @@
     });
     return bar;
   }
-  function sorted(items, kind, cost) {
+  function sorted(items, mode, cost) {
     var out = items.slice();
-    if (logiUI.sort[kind] === "cheap")
+    if (mode === "cheap")
       out.sort(function (a, b) {
         return cost(a) - cost(b) || a.km - b.km;
       });
+    else out.sort(byKm);
     return out;
   }
+  var STAY_SORTS = [["cheap", "Cheapest"]];
   function scrollList(rows) {
     var ul = el("ul", { class: "ideas__list ideas__list--scroll" });
     rows.forEach(function (r) {
@@ -2741,12 +3265,12 @@
                 box.appendChild(el("p", { class: "ideas__msg", text: "Nothing listed within 15 km. Try more kinds of places above." }));
                 return;
               }
-              box.appendChild(sortBar("stay", res.items.length));
-              var rows = sorted(res.items, "stay", stayRate).map(function (it) {
+              box.appendChild(sortBar("stay", res.items.length, STAY_SORTS));
+              var rows = sorted(res.items, sortMode("stay", STAY_SORTS), stayRate).map(function (it) {
                 var chosen = pick && pick.name === it.name;
                 var rate = stayRate(it);
                 return resultRow(it, {
-                  sub: it.kind + " · " + fmtDist(it.km) + (it.address ? " · " + it.address : ""),
+                  sub: [it.kind, it.address].filter(Boolean).join(" · "),
                   price: "~" + money(rate) + "/night",
                   badge: l.stay.cap && rate > l.stay.cap ? "Usually over your " + money(l.stay.cap) + " cap" : null,
                   label: chosen ? "Chosen" : "Choose",
@@ -2790,6 +3314,8 @@
         head.firstChild.innerHTML = ICON_FORK;
         var kids = [head];
         var open = isOpen("meal", sl.key) || isOpen("grocery", sl.key);
+        var hotel = sl.stayKey ? l.stay.picks[sl.stayKey] : null;
+        if (hotel) kids.push(el("p", { class: "meal__hotel", text: "Your hotel: " + hotel.name }));
         if (pick && !stale) {
           var change = el("button", { type: "button", class: "link-btn", text: open ? "Close" : "Change" });
           change.addEventListener("click", function () {
@@ -2805,7 +3331,7 @@
             el("div", { class: "pick" }, [
               el("div", { class: "pick__text" }, [
                 el("a", { href: mapsLink(pick.name, pick.address || pick.city), target: "_blank", rel: "noopener", text: pick.name }),
-                el("span", { text: [pick.kind, pick.cost ? "~" + money(pick.cost) + "/person" : null, pick.address].filter(Boolean).join(" · ") }),
+                el("span", { text: [pick.kind, pick.cost ? "~" + money(pick.cost) + "/person" : null, hotel ? fmtDist(haversineKm(hotel, pick)) + " from " + hotel.name : null, pick.address].filter(Boolean).join(" · ") }),
               ]),
               el("span", { class: "pick__actions" }, [change, remove]),
             ])
@@ -2831,12 +3357,15 @@
               return d[0];
             })
             .join(",");
+          // With a hotel chosen, look around the hotel and measure from it.
+          var center = hotel ? { name: hotel.name, lat: hotel.lat, lon: hotel.lon } : sl.place;
+          var foodSorts = hotel ? [["near", "Closest to hotel"], ["cheap", "Cheapest"]] : [["cheap", "Cheapest"]];
           kids.push(
             lookupPanel(
-              (groceries ? "grocery|" : "food|" + sl.meal + "|") + sl.place.lat.toFixed(3) + "," + sl.place.lon.toFixed(3) + "|" + dietKey,
-              (groceries ? "Finding groceries near " : "Finding food near ") + sl.place.name + "…",
+              (groceries ? "grocery|" : "food|" + sl.meal + "|") + center.lat.toFixed(4) + "," + center.lon.toFixed(4) + "|" + dietKey,
+              (groceries ? "Finding groceries near " : "Finding food near ") + center.name + "…",
               function () {
-                return findFood(sl.place, sl.meal, groceries);
+                return findFood(center, sl.meal, groceries);
               },
               function (box, res) {
                 var slotName = day.label.split(" · ")[0] + " " + sl.meal.toLowerCase();
@@ -2863,7 +3392,7 @@
                 }
                 function row(it) {
                   return resultRow(it, {
-                    sub: it.kind + " · " + fmtDist(it.km) + (it.address ? " · " + it.address : ""),
+                    sub: [it.kind, hotel ? fmtDist(it.km) + " from hotel" : null, it.address].filter(Boolean).join(" · "),
                     price: "~" + money(mealCost(it, sl.meal)) + "/person",
                     badge: elsewhere(it),
                     label: "Choose",
@@ -2876,23 +3405,24 @@
                 var dietNames = (res.wants || []).map(function (k) {
                   return k === "gluten" ? "gluten-free" : k;
                 });
-                box.appendChild(sortBar("food", res.items.length + (res.matches ? res.matches.length : 0)));
+                var mode = sortMode("food", foodSorts);
+                box.appendChild(sortBar("food", res.items.length + (res.matches ? res.matches.length : 0), foodSorts));
                 if (res.matches && res.matches.length) {
                   box.appendChild(el("p", { class: "ideas__label", text: "Says " + dietNames.join(" or ") + " in the name" }));
-                  box.appendChild(scrollList(sorted(res.matches, "food", costOf).map(row)));
+                  box.appendChild(scrollList(sorted(res.matches, mode, costOf).map(row)));
                 } else if (dietNames.length) {
                   box.appendChild(el("p", { class: "ideas__msg", text: "Nothing nearby says " + dietNames.join(" or ") + " in its name. Check menus below before you go." }));
                 }
                 if (res.items.length) {
                   if (res.matches && res.matches.length) box.appendChild(el("p", { class: "ideas__label", text: "Also nearby" }));
-                  box.appendChild(scrollList(sorted(res.items, "food", costOf).map(row)));
+                  box.appendChild(scrollList(sorted(res.items, mode, costOf).map(row)));
                 } else if (!res.matches || !res.matches.length) {
                   box.appendChild(el("p", { class: "ideas__msg", text: groceries ? "No grocery stores listed nearby." : "No places to eat listed nearby. Pack something." }));
                 }
                 box.appendChild(
                   el("p", {
                     class: "ideas__note",
-                    text: "From OpenStreetMap; click a dot on the map to choose one too. Prices are typical estimates per person, not menus. Listings rarely say what a place serves" + (l.food.diet.noalcohol ? "; bars, pubs and breweries are left out" : "") + ". Check hours and menus before you go.",
+                    text: "From OpenStreetMap; click a dot on the map to choose one too. Prices are typical estimates per person, not menus. Listings rarely say what a place serves" + (l.food.diet.noalcohol ? "; bars, pubs and breweries are left out" : "") + ". Check hours and menus before you go." + (hotel ? "" : sl.stayKey ? " Choose where you'll stay to see what's closest to it." : ""),
                   })
                 );
               }
@@ -2951,14 +3481,12 @@
     var nights = 0;
     var estimated = 0;
     var lodging = 0;
-    var overCap = [];
     stays.forEach(function (st) {
       var pick = l.stay.picks[st.key];
       var n = st.nights.length;
       nights += n;
       var rate = pick && pick.price != null ? pick.price : pick && pick.est ? pick.est : l.stay.cap || Math.round(140 * costLevel());
       if (!(pick && pick.price != null)) estimated += n;
-      if (pick && pick.price != null && l.stay.cap && pick.price > l.stay.cap) overCap.push(pick);
       lodging += rate * n;
     });
     // Food: a set daily amount if given; otherwise each meal out at its picked place's typical
@@ -2983,13 +3511,16 @@
       });
       foodNote = plural(meals, "meal") + " out for " + people + (picked ? " · " + picked + " chosen" : "") + (picked < meals ? " · " + (picked ? "the rest" : "all") + " at typical prices" : "");
     }
+    var fares = fareCosts(data);
+    // [label, note, amount, chart category]
     var rows = [];
-    if (l.car.mode === "rental") rows.push(["Rental car", plural(days, "day") + " × " + money(l.car.rate || 0), car.rental]);
-    rows.push(["Fuel", Math.round(car.miles) + " mi · " + (l.car.mpg || 30) + " mpg · " + FUEL_NAME[l.car.fuel || "regular"].toLowerCase() + " ~$" + car.price.toFixed(2), car.fuel]);
-    rows.push(["Lodging", plural(nights, "night") + (estimated ? " · " + estimated + " estimated" : ""), lodging]);
-    rows.push(["Food", foodNote, food]);
+    if (l.car.mode === "rental") rows.push(["Rental car", plural(days, "day") + " × " + money(l.car.rate || 0), car.rental, "rental"]);
+    rows.push(["Fuel", Math.round(car.miles) + " mi · " + (l.car.mpg || 30) + " mpg · " + FUEL_NAME[l.car.fuel || "regular"].toLowerCase() + " ~$" + car.price.toFixed(2), car.fuel, "fuel"]);
+    if (fares.total) rows.push(["Fares", fares.note + " · estimated", fares.total, "fares"]);
+    rows.push(["Lodging", plural(nights, "night") + (estimated ? " · " + estimated + " estimated" : ""), lodging, "lodging"]);
+    rows.push(["Food", foodNote, food, "food"]);
     l.extras.forEach(function (x) {
-      if (x.amount) rows.push([x.label || "Other", "", x.amount]);
+      if (x.amount) rows.push([x.label || "Other", "", x.amount, "other"]);
     });
     var total = rows.reduce(function (a, r) {
       return a + r[2];
@@ -3015,25 +3546,118 @@
         el("p", { class: "budget__verdict budget__verdict--" + (diff >= 0 ? "good" : "bad"), text: diff >= 0 ? money(diff) + " under your " + money(l.budget) + " budget" : money(-diff) + " over your " + money(l.budget) + " budget" })
       );
     }
-    // The levers, biggest first: what would actually move the total.
-    var levers = [];
-    if (l.car.mode === "rental" && car.rental) levers.push([car.rental, "Drive your own car", "saves " + money(car.rental)]);
-    if (food) levers.push([food * 0.45, "Groceries for breakfast and lunch", "saves about " + money(food * 0.45)]);
-    overCap.forEach(function (pk) {
-      levers.push([pk.price - l.stay.cap, pk.name + " is over your cap", money(pk.price - l.stay.cap) + " a night more than " + money(l.stay.cap)]);
+    var chart = budgetChart(rows, total);
+    if (chart) box.appendChild(chart);
+    if (estimated)
+      box.appendChild(
+        el("p", {
+          class: "ideas__note",
+          text: "Nights without a rate you entered use the place's typical price" + (l.stay.cap ? ", or your " + money(l.stay.cap) + " cap if nothing's chosen." : ", or a typical rate for the area if nothing's chosen."),
+        })
+      );
+  }
+
+  /* Where the money goes: a donut with a legend of names, amounts and shares.
+     Colors follow the category, never its size: same slot every time it appears. */
+  var BUDGET_CATS = [
+    ["lodging", "Lodging", 1],
+    ["food", "Food", 2],
+    ["fuel", "Fuel", 3],
+    ["fares", "Fares", 4],
+    ["rental", "Rental car", 5],
+    ["other", "Other costs", 6],
+  ];
+  var SVGNS = "http://www.w3.org/2000/svg";
+  function svg(tag, attrs) {
+    var n = document.createElementNS(SVGNS, tag);
+    Object.keys(attrs || {}).forEach(function (k) {
+      n.setAttribute(k, attrs[k]);
     });
-    levers.sort(function (a, b) {
-      return b[0] - a[0];
+    return n;
+  }
+  function budgetChart(rows, total) {
+    if (!(total > 0)) return null;
+    var sums = {};
+    rows.forEach(function (r) {
+      sums[r[3]] = (sums[r[3]] || 0) + r[2];
     });
-    if (levers.length) {
-      var ul = el("ul", { class: "levers" });
-      levers.forEach(function (lv) {
-        ul.appendChild(el("li", null, [el("b", { text: lv[1] }), el("span", { text: lv[2] })]));
-      });
-      box.appendChild(el("p", { class: "ideas__label", text: "Ways to spend less" }));
-      box.appendChild(ul);
+    var parts = BUDGET_CATS.filter(function (c) {
+      return sums[c[0]] > 0.5;
+    }).map(function (c) {
+      return { id: c[0], label: c[1], slot: c[2], amount: sums[c[0]], share: sums[c[0]] / total };
+    });
+    if (!parts.length) return null;
+
+    var R = 56; // outer radius
+    var r = 36; // inner radius
+    var C = 64; // center
+    var root = svg("svg", { viewBox: "0 0 128 128", class: "pie__svg", role: "img", "aria-label": "Where the money goes: " + parts.map(function (p) {
+      return p.label + " " + money(p.amount) + " (" + Math.round(p.share * 100) + "%)";
+    }).join(", ") });
+    function pt(rad, a) {
+      return [C + rad * Math.sin(a), C - rad * Math.cos(a)];
     }
-    if (estimated) box.appendChild(el("p", { class: "ideas__note", text: "Nights without a rate you entered use the place's typical price, or your " + money(l.stay.cap || 0) + " cap if nothing's chosen." }));
+    var tip = el("div", { class: "pie__tip", hidden: "" });
+    var legend = el("ul", { class: "pie__legend" });
+    var marks = [];
+    var a0 = 0;
+    parts.forEach(function (p, i) {
+      var a1 = a0 + p.share * Math.PI * 2;
+      var s0 = a0;
+      var s1 = a1;
+      var mark;
+      if (parts.length === 1) {
+        mark = svg("circle", { cx: C, cy: C, r: (R + r) / 2, fill: "none", "stroke-width": R - r, class: "pie__ring pie--" + p.slot });
+      } else {
+        var big = a1 - a0 > Math.PI ? 1 : 0;
+        var o0 = pt(R, a0), o1 = pt(R, a1), i1 = pt(r, a1), i0 = pt(r, a0);
+        var d = "M" + o0.join(" ") + "A" + R + " " + R + " 0 " + big + " 1 " + o1.join(" ") + "L" + i1.join(" ") + "A" + r + " " + r + " 0 " + big + " 0 " + i0.join(" ") + "Z";
+        mark = svg("path", { d: d, class: "pie__slice pie--" + p.slot });
+      }
+      root.appendChild(mark);
+      marks.push(mark);
+      var pct = p.share < 0.01 ? "<1%" : Math.round(p.share * 100) + "%";
+      var item = el("li", { "data-i": String(i) }, [
+        el("i", { class: "pie__swatch pie--" + p.slot, "aria-hidden": "true" }),
+        el("span", { class: "pie__name", text: p.label }),
+        el("span", { class: "pie__amt", text: money(p.amount) }),
+        el("span", { class: "pie__pct", text: pct }),
+      ]);
+      legend.appendChild(item);
+      function on(e) {
+        marks.forEach(function (m, k) {
+          m.classList.toggle("is-dim", k !== i);
+        });
+        legend.querySelectorAll("li").forEach(function (li, k) {
+          li.classList.toggle("is-on", k === i);
+        });
+        tip.textContent = "";
+        tip.appendChild(el("b", { text: p.label }));
+        tip.appendChild(el("span", { text: money(p.amount) + " · " + pct + " of " + money(total) }));
+        tip.hidden = false;
+        var mid = (s0 + s1) / 2;
+        var at = pt(R + 6, (marks.length > 1 ? mid : 0));
+        tip.style.left = (at[0] / 128) * 100 + "%";
+        tip.style.top = (at[1] / 128) * 100 + "%";
+      }
+      function off() {
+        marks.forEach(function (m) {
+          m.classList.remove("is-dim");
+        });
+        legend.querySelectorAll("li").forEach(function (li) {
+          li.classList.remove("is-on");
+        });
+        tip.hidden = true;
+      }
+      mark.addEventListener("mouseenter", on);
+      mark.addEventListener("mouseleave", off);
+      item.addEventListener("mouseenter", on);
+      item.addEventListener("mouseleave", off);
+      a0 = a1;
+    });
+    var center = el("div", { class: "pie__center", "aria-hidden": "true" }, [el("b", { text: money(total) }), el("span", { text: "total" })]);
+    var figure = el("div", { class: "pie__fig" }, [root, center, tip]);
+    return el("figure", { class: "pie" }, [el("figcaption", { class: "ideas__label", text: "Where the money goes" }), el("div", { class: "pie__body" }, [figure, legend])]);
   }
 
   var logiLayer = L.layerGroup().addTo(map);
@@ -3145,7 +3769,7 @@
       l.car.rate = v != null && v >= 0 ? v : 0;
     });
     bind("stay-cap", function (v) {
-      l.stay.cap = v != null && v >= 0 ? v : 0;
+      l.stay.cap = v != null && v > 0 ? v : null;
     });
     bind("food-per-day", function (v) {
       l.food.perDay = v != null && v > 0 ? v : null;
@@ -3189,17 +3813,40 @@
     var md = $("max-drive");
     var mu = $("max-drive-unit");
     var cur = state.maxDrive || {};
-    md.value = cur.value || "";
+    var msg = $("max-drive-msg");
     mu.value = cur.unit === "mi" ? "mi" : "hr";
+    md.value = cur.value > 0 ? (mu.value === "hr" ? Math.min(24, cur.value) : cur.value) : "";
     function syncUnit() {
       md.step = mu.value === "mi" ? "25" : "0.5";
-      md.min = mu.value === "mi" ? "30" : "1";
+      md.min = "0";
+      if (mu.value === "hr") md.max = "24";
+      else md.removeAttribute("max");
     }
     syncUnit();
+    function say(text) {
+      msg.textContent = text;
+      msg.hidden = !text;
+      md.classList.toggle("is-invalid", !!text && /more than/.test(text));
+    }
+    // A limit has to be more than 0, and no more than the 24 hours in a day.
     function changed() {
       syncUnit();
-      var v = parseFloat(md.value);
-      state.maxDrive = v > 0 ? { value: v, unit: mu.value } : { value: null, unit: mu.value };
+      var raw = md.value.trim();
+      var v = parseFloat(raw);
+      say("");
+      if (raw === "" && !md.validity.badInput) {
+        state.maxDrive = { value: null, unit: mu.value };
+      } else if (!(v > 0)) {
+        say("Enter more than 0 " + (mu.value === "mi" ? "miles" : "hours") + ", or leave it empty for no limit.");
+        return;
+      } else {
+        if (mu.value === "hr" && v > 24) {
+          v = 24;
+          md.value = "24";
+          say("A day only has 24 hours, so the limit is 24.");
+        }
+        state.maxDrive = { value: v, unit: mu.value };
+      }
       save();
       if (check.result) plan(check.result);
     }

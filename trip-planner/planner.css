@@ -1,5 +1,5 @@
 /* ============================================================
-   Let's Go Somewhere — trip planner styles
+   LezzGo — trip planner styles
    Builds on ../styles.css: reuses its theme variables and nav.
    ============================================================ */
 
@@ -1081,6 +1081,299 @@ body.is-dragging * {
 }
 .leaflet-dragging .leaflet-marker-draggable .pin--start {
   cursor: grabbing;
+}
+
+/* ---- Brand ---------------------------------------------------------------- */
+.lezz-brand {
+  font-size: 1.2rem;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+.lezz-brand::first-letter {
+  color: var(--accent);
+}
+
+/* ---- Step 3: logistics ---------------------------------------------------- */
+.logi {
+  display: grid;
+  gap: 24px;
+}
+.logi-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.logi-grid--3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+.logi-grid--3 .field[hidden] + * {
+  grid-column: auto;
+}
+.seg {
+  display: inline-flex;
+  justify-self: start;
+  padding: 3px;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+}
+.seg button {
+  border: 0;
+  padding: 6px 16px;
+  border-radius: 999px;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.seg button.is-on {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+.logi-out {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  font-size: 0.86rem;
+}
+.logi-out .muted {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chip {
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.chip:hover {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+}
+.chip.is-on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--text);
+}
+.plan-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.plan-empty {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+.plan-item {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+.plan-item.is-open {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.plan-item__head,
+.meal__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.88rem;
+}
+.plan-item__head > span:last-child,
+.meal__head > span:last-child {
+  margin-left: auto;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  text-align: right;
+}
+.plan-item__day {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.pin--stay {
+  background: var(--good);
+  color: #fff;
+}
+.pin--meal {
+  background: var(--warn);
+  color: #fff;
+}
+.pin svg {
+  width: 62%;
+  height: 62%;
+}
+.pick {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pick__text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.pick__text a {
+  color: var(--text);
+  font-size: 0.86rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+.pick__text a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.pick__text span {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+.pick__price {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+.input--sm {
+  width: 72px;
+  height: 30px;
+  padding: 0 8px;
+  font-size: 0.85rem;
+}
+.pick__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  font-size: 0.82rem;
+}
+.pick__actions a.link-btn {
+  text-decoration: none;
+}
+.meal-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.meal {
+  display: grid;
+  gap: 6px;
+}
+.meal + .meal {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.ideas__label {
+  margin: 4px 0 0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+.budget {
+  display: grid;
+  gap: 8px;
+}
+.budget__rows {
+  display: grid;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+.budget__rows > div {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 9px 14px;
+}
+.budget__rows > div + div {
+  border-top: 1px solid var(--border);
+}
+.budget__rows dt {
+  display: grid;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+.budget__rows dt span {
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+.budget__rows dd {
+  margin: 0 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.budget__total dt,
+.budget__total dd {
+  font-size: 1rem;
+  font-weight: 800;
+}
+.budget__verdict {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+.budget__verdict--good {
+  background: var(--good-bg);
+  color: var(--good);
+}
+.budget__verdict--bad {
+  background: var(--bad-bg);
+  color: var(--bad);
+}
+.levers {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 0.85rem;
+}
+.levers li {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+}
+.levers span {
+  color: var(--good);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.row--meal > span:last-child {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--warn);
+}
+.row--meal em {
+  margin-left: auto;
+  font-style: normal;
+  font-size: 0.76rem;
+  color: var(--text-muted);
 }
 
 /* ---- Map ------------------------------------------------------------------ */

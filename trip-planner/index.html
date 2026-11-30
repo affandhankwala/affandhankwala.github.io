@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Let's Go Somewhere — Affan Dhankwala</title>
+    <title>LezzGo — Trip Planner</title>
     <meta
       name="description"
-      content="Plan a road trip: set your dates, pick stops on the map, and check whether it all fits."
+      content="LezzGo trip planner: set your dates, pick stops on the map, check whether it all fits, then sort out the car, places to stay and food."
     />
     <link rel="icon" href="../photos/favicon.svg" type="image/svg+xml" />
     <!-- Apply saved theme before first paint to avoid a flash -->
@@ -32,8 +32,8 @@
   <body class="planner">
     <header class="nav">
       <div class="nav__inner planner-nav">
-        <a class="nav__brand" href="../index.html">Affan Dhankwala</a>
-        <span class="planner-nav__title">Let's Go Somewhere</span>
+        <a class="nav__brand lezz-brand" href="dashboard.html" title="Go to your LezzGo dashboard">LezzGo</a>
+        <span class="planner-nav__title">Trip Planner</span>
         <div class="nav__links">
           <button
             class="theme-toggle"
@@ -60,7 +60,7 @@
           <ol class="steps" aria-label="Planning steps">
             <li class="steps__item" id="step-1"><button type="button" data-step="stops"><span>1</span>Stops</button></li>
             <li class="steps__item" id="step-2"><button type="button" data-step="check"><span>2</span>Route check</button></li>
-            <li class="steps__item" id="step-3"><button type="button" disabled><span>3</span>Logistics</button></li>
+            <li class="steps__item" id="step-3"><button type="button" data-step="logistics"><span>3</span>Logistics</button></li>
           </ol>
 
           <!-- ============ Step 1: stops ============ -->
@@ -164,6 +164,88 @@
               <p class="hint" id="check-foot"></p>
             </div>
           </div>
+
+          <!-- ============ Step 3: logistics ============ -->
+          <div class="view" id="view-logistics" hidden>
+            <div class="check-status" id="logi-status" role="status" aria-live="polite"></div>
+            <div class="logi" id="logi-body" hidden>
+              <section class="block" aria-labelledby="h-who">
+                <h2 class="block__title" id="h-who">Who's going</h2>
+                <div class="logi-grid">
+                  <label class="field">
+                    <span class="field__label">Travelers</span>
+                    <input id="logi-travelers" type="number" min="1" max="20" class="input" inputmode="numeric" />
+                  </label>
+                  <label class="field">
+                    <span class="field__label">Budget (optional)</span>
+                    <input id="logi-budget" type="number" min="0" step="50" class="input" placeholder="e.g. 1000" inputmode="numeric" />
+                  </label>
+                </div>
+              </section>
+
+              <section class="block" aria-labelledby="h-car">
+                <h2 class="block__title" id="h-car">Car</h2>
+                <div class="seg" role="group" aria-label="Which car">
+                  <button type="button" data-car="own">My car</button>
+                  <button type="button" data-car="rental">Rental</button>
+                </div>
+                <div class="logi-grid logi-grid--3">
+                  <label class="field">
+                    <span class="field__label">MPG</span>
+                    <input id="car-mpg" type="number" min="5" max="150" class="input" inputmode="decimal" />
+                  </label>
+                  <label class="field">
+                    <span class="field__label">Gas $/gal</span>
+                    <input id="car-gas" type="number" min="0" step="0.1" class="input" inputmode="decimal" />
+                  </label>
+                  <label class="field" id="car-rate-field">
+                    <span class="field__label">Rental $/day</span>
+                    <input id="car-rate" type="number" min="0" step="5" class="input" inputmode="decimal" />
+                  </label>
+                </div>
+                <p class="logi-out" id="car-out"></p>
+              </section>
+
+              <section class="block" aria-labelledby="h-stay">
+                <h2 class="block__title" id="h-stay">Where you'll sleep</h2>
+                <div class="logi-grid">
+                  <label class="field">
+                    <span class="field__label">Max per night ($)</span>
+                    <input id="stay-cap" type="number" min="0" step="10" class="input" inputmode="numeric" />
+                  </label>
+                </div>
+                <div class="chips" id="stay-types" role="group" aria-label="Kinds of places to stay"></div>
+                <ol class="plan-list" id="stays"></ol>
+              </section>
+
+              <section class="block" aria-labelledby="h-food">
+                <h2 class="block__title" id="h-food">Food</h2>
+                <div class="chips" id="diet" role="group" aria-label="Food needs"></div>
+                <div class="logi-grid">
+                  <label class="field">
+                    <span class="field__label">Lunch break</span>
+                    <select id="lunch" class="input"></select>
+                  </label>
+                  <label class="field">
+                    <span class="field__label">Food $ per person/day</span>
+                    <input id="food-per-day" type="number" min="0" step="5" class="input" inputmode="numeric" />
+                  </label>
+                </div>
+                <ol class="plan-list" id="meals"></ol>
+              </section>
+
+              <section class="block" aria-labelledby="h-budget">
+                <h2 class="block__title" id="h-budget">Budget</h2>
+                <div class="logi-grid">
+                  <label class="field">
+                    <span class="field__label">Fees &amp; tickets ($)</span>
+                    <input id="logi-fees" type="number" min="0" step="5" class="input" inputmode="numeric" />
+                  </label>
+                </div>
+                <div class="budget" id="budget"></div>
+              </section>
+            </div>
+          </div>
         </div>
 
         <footer class="panel__footer" id="footer-stops">
@@ -173,8 +255,12 @@
         </footer>
         <footer class="panel__footer panel__footer--row" id="footer-check" hidden>
           <button type="button" class="btn-secondary" id="back-to-stops">Edit stops</button>
-          <button type="button" class="btn-primary" id="to-logistics" disabled title="Food, hotels and car come next">Continue to logistics</button>
-          <p class="hint hint--center">Logistics (food, hotels, car) is the next step being built.</p>
+          <button type="button" class="btn-primary" id="to-logistics">Continue to logistics</button>
+        </footer>
+        <footer class="panel__footer panel__footer--row" id="footer-logistics" hidden>
+          <button type="button" class="btn-secondary" id="back-to-check">Route check</button>
+          <button type="button" class="btn-primary" id="to-pdf" disabled>Make the trip PDF</button>
+          <p class="hint hint--center">The trip PDF is the next step being built.</p>
         </footer>
       </aside>
 

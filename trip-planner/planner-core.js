@@ -112,6 +112,7 @@
              day = a group id: stops sharing one get a day to themselves (e.g. planned on a free day).
      leaveAt: optional {dayIndex: hour of day} - start that driving day at this time instead.
      freeAt:  optional [n, ...] - a free day sits after n driving days, pushing later days back a date.
+     lunchMs: optional - reserve this long for lunch once the day passes 11:30 (skipped after 3 pm).
      Returns { days: [...], legDay: [dayIndex per leg], daysUsed }. */
   function schedule(o) {
     var days = [];
@@ -153,6 +154,8 @@
         // Time that stretches to fill the day: an overnight stay, or the first part of a long visit.
         // It can give way, so it doesn't make a day "full".
         flexMs: 0,
+        mealMs: 0,
+        lunch: false,
         over: 0,
         overnight: null,
         night: null,
@@ -175,8 +178,9 @@
     function windowMs() {
       return day.end.getTime() - day.start.getTime();
     }
+    var curLeg = 0;
     function addDrive(ms, distM, dest, partial) {
-      day.items.push({ kind: "drive", at: new Date(day.cursor), dur: ms, dist: distM, to: dest.name, partial: partial });
+      day.items.push({ kind: "drive", at: new Date(day.cursor), dur: ms, dist: distM, to: dest.name, leg: curLeg, partial: partial });
       day.cursor += ms;
       day.driveMs += ms;
     }
@@ -191,9 +195,23 @@
       if (day.cursor > day.end.getTime()) day.over = Math.max(day.over, day.cursor - day.end.getTime());
     }
 
+    // A lunch stop where you are, once you've arrived somewhere after 11:30.
+    var lunchMs = o.lunchMs || 0;
+    function maybeLunch() {
+      if (!lunchMs || day.lunch) return;
+      var t = new Date(day.cursor);
+      var h = t.getHours() + t.getMinutes() / 60;
+      if (h < 11.5 || h > 15) return;
+      day.items.push({ kind: "meal", meal: "lunch", at: t, dur: lunchMs, name: loc.name, lat: loc.lat, lon: loc.lon });
+      day.cursor += lunchMs;
+      day.mealMs += lunchMs;
+      day.lunch = true;
+    }
+
     openDay();
     var lastLeg = o.legs.length - 1;
     for (var k = 0; k <= lastLeg; k++) {
+      curLeg = k;
       var leg = o.legs[k];
       var dest = o.points[k + 1];
       var isHome = o.roundTrip && k === lastLeg;
@@ -230,6 +248,7 @@
       }
       addDrive(remaining, (leg.dist * remaining) / driveMs, dest, remaining < driveMs);
       loc = dest;
+      if (!isHome) maybeLunch();
 
       if (isHome) {
         day.items.push({ kind: "home", at: new Date(day.cursor), name: dest.name });
@@ -261,12 +280,14 @@
             closeDay("near " + dest.name, null, dest);
           }
           addVisit(rest, dest, k, { split: "end" });
+          maybeLunch();
           continue;
         }
         // Arrived too late to do a short visit justice: stay nearby, visit first thing tomorrow.
         if (visitMs <= windowMs()) closeDay("near " + dest.name, null, dest);
       }
       addVisit(visitMs, dest, k);
+      maybeLunch();
     }
     if (!o.roundTrip) day.finish = "end";
 
@@ -390,6 +411,7 @@
         startDate: o.startDate,
         mode: o.mode,
         leaveAt: o.leaveAt,
+        lunchMs: o.lunchMs,
       });
       var over = plan.days.reduce(function (a, d) {
         return a + d.over;
